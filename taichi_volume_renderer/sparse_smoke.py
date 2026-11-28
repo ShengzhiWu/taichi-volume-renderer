@@ -1,5 +1,6 @@
 """Taichi smoke ray marching over sparse 8³ voxel bricks."""
 
+from itertools import islice
 from pathlib import Path
 
 import numpy as np
@@ -44,7 +45,7 @@ def _upload_lookup_field(values, components=None, builder=None):
 
 @ti.data_oriented
 class SparseSmokeScene(_OrbitScene):
-    """Static sparse volume. Initialize Taichi before construction."""
+    """Sparse volume renderer. Initialize Taichi before construction."""
 
     @classmethod
     def from_cxw(cls, path, *, gamma=1.0, thicken_ground=0, **options):
@@ -67,27 +68,83 @@ class SparseSmokeScene(_OrbitScene):
         if suffix == ".vxb":
             from .vxb_scene import load_vxb_volume
 
-            if any(name in options for name in ("materials", "index_of_refraction", "interface_normals", "emission")):
-                raise ValueError("VXB supplies material values and optical properties from the file")
             data, palette, indices, normals, emission = load_vxb_volume(
                 path, density=options.get("density", .22), frame=frame)
             data = _thicken_ground(data, thicken_ground)
-            if caustics and indices is not None and options.get("directional_light") is not None and options.get("lighting", True):
-                refractive = indices != 1.
-                if any(refractive[data.blocks[start:start + 8192]].any()
-                       for start in range(0, len(data.blocks), 8192)):
-                    from .caustics import DEFAULT_PHOTON_DENSITY
-
-                    options["caustic_photon_density"] = (DEFAULT_PHOTON_DENSITY if caustic_photon_density is None
-                                                         else caustic_photon_density)
-            return cls(data, materials=palette, index_of_refraction=indices, interface_normals=normals,
-                       emission=emission, **options)
+            return cls._from_vxb_data(data, palette, indices, normals, emission, caustics, caustic_photon_density,
+                                      **options)
         if suffix == ".vdb":
             from .vdb import load_vdb
 
             data = _thicken_ground(load_vdb(path, grid_name=grid_name), thicken_ground)
             return cls(data, **options)
         raise ValueError("Expected a .cxw, .vdb, or .vxb file")
+
+    @staticmethod
+    def _has_refractive_voxels(data, indices):
+        if indices is None:
+            return False
+        refractive = indices != 1.
+        return any(refractive[data.blocks[start:start + 8192]].any()
+                   for start in range(0, len(data.blocks), 8192))
+
+    @classmethod
+    def _from_vxb_data(cls, data, palette, indices, normals, emission, caustics, photon_density, *,
+                       _frame_capacity=None, **options):
+        if any(name in options for name in ("materials", "index_of_refraction", "interface_normals", "emission")):
+            raise ValueError("VXB supplies material values and optical properties from the file")
+        if caustics and options.get("directional_light") is not None and options.get("lighting", True):
+            has_refraction = (cls._has_refractive_voxels(data, indices) if _frame_capacity is None
+                              else indices is not None)
+            if has_refraction:
+                from .caustics import DEFAULT_PHOTON_DENSITY
+
+                options["caustic_photon_density"] = DEFAULT_PHOTON_DENSITY if photon_density is None else photon_density
+        return cls(data, materials=palette, index_of_refraction=indices, interface_normals=normals,
+                   emission=emission, _frame_capacity=_frame_capacity, **options)
+
+    @classmethod
+    def iter_vxb_frames(cls, path, *, start=0, stop=None, caustics=True, caustic_photon_density=None,
+                        thicken_ground=0, **options):
+        """Yield one reusable scene for indexed VXB frames in [start, stop).
+
+        Consume each frame before advancing. Refresh lighting and caustics after each yield.
+        """
+        from .vxb import open_vxb_animation
+        from .vxb_scene import build_vxb_frame
+
+        if options.get("storage") not in (None, "auto", "indexed"):
+            raise ValueError("Reusable VXB frames require indexed storage")
+
+        def frames(animation, end):
+            for frame in islice(animation.frames, start, end):
+                if frame.materials is None:
+                    raise ValueError("Reusable VXB frames require indexed materials")
+                data, *optics = build_vxb_frame(frame, options.get("density", .22))
+                yield _thicken_ground(data, thicken_ground), optics
+
+        capacity = dict.fromkeys(("sectors", "nodes", "bricks", "mixed", "uniform"), 0)
+        with open_vxb_animation(path) as animation:
+            end = animation.frame_count if stop is None else stop
+            if not 0 <= start < end <= animation.frame_count:
+                raise ValueError("Invalid VXB animation frame range")
+            for data, _ in frames(animation, end):
+                sizes = (len(data.sectors), len(data.hierarchy.nodes), len(data.blocks),
+                         len(data.hierarchy.mixed_origins), len(data.uniform_bricks))
+                for key, size in zip(capacity, sizes):
+                    capacity[key] = max(capacity[key], size)
+
+        scene = None
+        with open_vxb_animation(path) as animation:
+            for data, optics in frames(animation, end):
+                if scene is None:
+                    scene = cls._from_vxb_data(data, *optics, caustics, caustic_photon_density,
+                                               _frame_capacity=capacity, **options)
+                else:
+                    scene._load_frame(data)
+                if scene._caustic_density is not None:
+                    scene._bake_frame_caustics = cls._has_refractive_voxels(data, optics[1])
+                yield scene
 
     def __init__(
         self, data: SparseVolumeData, background=(0.2, 0.2, 0.2), camera="overview",
@@ -98,7 +155,7 @@ class SparseSmokeScene(_OrbitScene):
         index_of_refraction=None, refraction_mode="interface", interface_normals=None, emission=None,
         reflection_environment=None, refractive_shadow_passthrough="auto", caustic_photon_density=None,
         caustic_multiplier=1.0, caustic_dispersion=0.0, caustic_spectral_samples=3,
-        interface_normal_neighborhood="3*3*2",
+        interface_normal_neighborhood="3*3*2", *, _frame_capacity=None,
     ):
         """Use voxel units for ray steps and the dense scene's units for point lights.
 
@@ -158,6 +215,9 @@ class SparseSmokeScene(_OrbitScene):
             raise ValueError("caustic_spectral_samples must be a positive integer")
         self._caustic_spectral_samples = caustic_spectral_samples
         self._caustic_density = caustic_photon_density
+        self._bake_frame_caustics = True
+        self._frame_capacity = _frame_capacity
+        self._mutable_volume = _frame_capacity is not None
         if self._caustic_density is not None:
             if not np.isfinite(self._caustic_density) or self._caustic_density <= 0:
                 raise ValueError("caustic_photon_density must be finite and positive")
@@ -177,7 +237,7 @@ class SparseSmokeScene(_OrbitScene):
         default_max_steps = REFRACTIVE_MAX_STEPS if self._refractive else 0
         self._max_steps = default_max_steps if max_steps is None else int(max_steps)
         super().__init__(background)
-        self._init_lookup(data, _upload_lookup_field)
+        self._init_lookup(data)
         self._load_voxels(data.blocks, materials, density, gamma, storage)
         if self._emissive:
             if self._direct or data.blocks.dtype != np.uint16:
@@ -209,20 +269,9 @@ class SparseSmokeScene(_OrbitScene):
             self._interface_normals = ti.Vector.field(3, dtype=ti.f32, shape=65536)
             self._interface_normals.from_numpy(normals)
 
-        bounds = []
-        for entity in data.entities:
-            center = (entity.lower + entity.upper) * 0.5
-            half = np.abs(entity.rotation) @ ((entity.upper - entity.lower) * 0.5)
-            center = entity.position + entity.rotation @ center
-            bounds.append((center - half, center + half))
-        lower, upper = np.min([pair[0] for pair in bounds], axis=0), np.max([pair[1] for pair in bounds], axis=0)
-        self._center = (lower + upper) * 0.5
-        extent = upper - lower
-        self._scale = float(extent.max())
         self._world_extent = ti.Vector.field(3, dtype=ti.f32, shape=())
-        self._world_extent[None] = extent
         self._world_center = ti.Vector.field(3, dtype=ti.f32, shape=())
-        self._world_center[None] = self._center
+        self._set_world_bounds(data)
         if self._lighting:
             self._ambient = ti.Vector.field(3, dtype=ti.f32, shape=())
             self._ambient[None] = ambient
@@ -255,7 +304,55 @@ class SparseSmokeScene(_OrbitScene):
         self.set_view(camera)
         self.render = self._make_render()
 
-    def _init_lookup(self, data, upload):
+    def _set_world_bounds(self, data):
+        bounds = []
+        for entity in data.entities:
+            center = (entity.lower + entity.upper) * 0.5
+            half = np.abs(entity.rotation) @ ((entity.upper - entity.lower) * 0.5)
+            center = entity.position + entity.rotation @ center
+            bounds.append((center - half, center + half))
+        lower, upper = np.min([pair[0] for pair in bounds], axis=0), np.max([pair[1] for pair in bounds], axis=0)
+        self._center = (lower + upper) * 0.5
+        extent = upper - lower
+        self._scale = float(extent.max())
+        self._world_extent[None] = extent
+        self._world_center[None] = self._center
+
+    def _load_frame(self, data):
+        self._init_lookup(data)
+        packed = np.ascontiguousarray(data.blocks).view(np.uint32)
+        self._blocks.from_numpy(self._pad_rows(packed, "bricks"))
+        scale = self._scale
+        self._set_world_bounds(data)
+        if self._scale != scale:
+            self.camera_distance *= scale / self._scale
+        if self._lighting:
+            self._set_light_layout(data)
+        if self._caustic_density is not None:
+            self._caustic_entity = data.entities[0]
+            self._caustic_uniform_bricks = data.uniform_bricks
+
+    def _capacity(self, kind, count):
+        return count if self._frame_capacity is None else self._frame_capacity[kind]
+
+    def _pad_rows(self, values, kind):
+        size = self._capacity(kind, len(values)) if kind is not None else len(values)
+        if size != len(values):
+            padded = np.zeros((size, *values.shape[1:]), dtype=values.dtype)
+            padded[:len(values)] = values
+            return padded
+        return values
+
+    def _set_volume_field(self, name, values, components=None, *, capacity=None):
+        values = np.ascontiguousarray(values, dtype=np.float32 if values.dtype.kind == "f" else np.int32)
+        values = self._pad_rows(values, capacity)
+        field = getattr(self, name, None)
+        if field is None:
+            setattr(self, name, _upload_lookup_field(values, components))
+        else:
+            field.from_numpy(values)
+
+    def _init_lookup(self, data):
         self.entity_count = len(data.entities)
         self.sector_count = len(data.sectors)
         self.brick_count = len(data.blocks)
@@ -264,27 +361,30 @@ class SparseSmokeScene(_OrbitScene):
         self._native_hierarchy = data.hierarchy is not None
         self._root_shift = data.hierarchy.sizes[0].bit_length() - 1 if self._native_hierarchy else 7
         if self.sector_count:
-            self._sectors = upload(np.asarray(data.sectors, dtype=np.int32), 3)
+            self._set_volume_field("_sectors", data.sectors, 3, capacity="sectors")
         if self._native_hierarchy:
-            self._hierarchy_nodes = upload(data.hierarchy.nodes, 3)
-            self._hierarchy_shifts = upload(np.asarray([size.bit_length() - 1 for size in data.hierarchy.sizes]))
+            self._set_volume_field("_hierarchy_nodes", data.hierarchy.nodes, 3, capacity="nodes")
+            if not hasattr(self, "_hierarchy_shifts"):
+                shifts = np.asarray([size.bit_length() - 1 for size in data.hierarchy.sizes])
+                self._hierarchy_shifts = _upload_lookup_field(shifts)
         elif self.sector_count:
-            self._brick_ids = upload(np.asarray(data.brick_ids, dtype=np.int32))
+            self._brick_ids = _upload_lookup_field(np.asarray(data.brick_ids, dtype=np.int32))
         if self._has_uniform_bricks and not self._native_hierarchy:
             if self.entity_count != 1:
                 raise ValueError("Large uniform bricks require a single sparse entity")
             uniform = np.asarray(data.uniform_bricks, dtype=np.int32)
             levels, starts = np.unique(uniform[:, 0], return_index=True)
             ends = np.append(starts[1:], len(uniform))
-            self._uniform_ranges = upload(np.column_stack((levels, starts, ends)), 3)
-            self._uniform_coords = upload(uniform[:, 1:4], 3)
-            self._uniform_rows = upload(uniform[:, 4])
-        self._positions = upload(np.array([entity.position for entity in data.entities], dtype=np.float32), 3)
-        self._rotations = upload(np.array([entity.rotation for entity in data.entities], dtype=np.float32), (3, 3))
+            self._uniform_ranges = _upload_lookup_field(np.column_stack((levels, starts, ends)), 3)
+            self._uniform_coords = _upload_lookup_field(uniform[:, 1:4], 3)
+            self._uniform_rows = _upload_lookup_field(uniform[:, 4])
+        if not hasattr(self, "_positions"):
+            self._positions = _upload_lookup_field(np.array([entity.position for entity in data.entities], dtype=np.float32), 3)
+            self._rotations = _upload_lookup_field(np.array([entity.rotation for entity in data.entities], dtype=np.float32), (3, 3))
         root_width = 1 << self._root_shift
-        self._lower = upload(np.array([entity.lower // root_width for entity in data.entities]), 3)
-        self._upper = upload(np.array([(entity.upper - 1) // root_width + 1 for entity in data.entities]), 3)
-        self._ranges = upload(np.array([
+        self._set_volume_field("_lower", np.array([entity.lower // root_width for entity in data.entities]), 3)
+        self._set_volume_field("_upper", np.array([(entity.upper - 1) // root_width + 1 for entity in data.entities]), 3)
+        self._set_volume_field("_ranges", np.array([
             [entity.first_sector, entity.end_sector] for entity in data.entities
         ]), 2)
 
@@ -344,7 +444,7 @@ class SparseSmokeScene(_OrbitScene):
             self._gray_materials = bool(np.all(palette[:, :3] == palette[:, :1]))
 
             # Pair two codes in one u32 to avoid requiring 16-bit GPU storage features.
-            packed = np.ascontiguousarray(blocks).view(np.uint32)
+            packed = self._pad_rows(np.ascontiguousarray(blocks).view(np.uint32), "bricks")
             self._blocks = ti.field(ti.u32)
             self._materials = ti.Vector.field(4, dtype=ti.f32)
             fields = ti.FieldsBuilder()
@@ -389,6 +489,9 @@ class SparseSmokeScene(_OrbitScene):
         self._light_channels = (light_cache_channels(intensities)
                                 if self._gray_materials and not self._emissive and self._caustic_density is None
                                 else 3)
+        self._set_light_layout(data)
+
+    def _set_light_layout(self, data):
         locations = np.full((self._regular_brick_count, 4), -1, dtype=np.int32)
         uniform = np.zeros(self._regular_brick_count, dtype=bool)
         if self._native_hierarchy:
@@ -424,26 +527,31 @@ class SparseSmokeScene(_OrbitScene):
             centers = np.concatenate((centers, np.column_stack((native_centers, np.zeros(len(bricks))))))
             shared = np.concatenate((shared, bricks[:, 4]))
         self._uniform_light_count = len(centers)
-        if self._uniform_light_count:
+        uniform_capacity = self._capacity("uniform", self._uniform_light_count)
+        self._has_uniform_light = uniform_capacity > 0
+        if self._has_uniform_light:
             entity_ids = centers[:, 3].astype(np.intp)
             rotations = np.asarray([entity.rotation for entity in data.entities], dtype=np.float32)
             positions = np.asarray([entity.position for entity in data.entities], dtype=np.float32)
             world_centers = np.einsum("nij,nj->ni", rotations[entity_ids], centers[:, :3]) + positions[entity_ids]
-            self._uniform_light_centers = _upload_lookup_field(world_centers, 3)
-            self._uniform_light_bricks = _upload_lookup_field(shared)
-            self._uniform_light_cache = ti.Vector.field(self._light_channels, dtype=ti.f32,
-                                                        shape=self._uniform_light_count)
+            self._set_volume_field("_uniform_light_centers", world_centers, 3, capacity="uniform")
+            self._set_volume_field("_uniform_light_bricks", shared, capacity="uniform")
+            if not hasattr(self, "_uniform_light_cache"):
+                self._uniform_light_cache = ti.Vector.field(self._light_channels, dtype=ti.f32,
+                                                            shape=uniform_capacity)
 
         mixed = np.flatnonzero(~uniform).astype(np.int32)
         self._mixed_light_count = len(mixed)
-        if self._mixed_light_count:
+        mixed_capacity = self._capacity("mixed", self._mixed_light_count)
+        self._has_mixed_light = mixed_capacity > 0
+        if self._has_mixed_light:
             light_rows[mixed] = np.arange(self._mixed_light_count, dtype=np.int32)
-            self._light_cache = self._brick_field(self._light_channels, self._mixed_light_count)
-            self._brick_locations = ti.Vector.field(4, dtype=ti.i32, shape=self._mixed_light_count)
-            self._brick_locations.from_numpy(locations[mixed])
-            self._mixed_light_bricks = _upload_lookup_field(mixed)
-        if self._uniform_light_count:
-            self._light_rows = _upload_lookup_field(light_rows)
+            if not hasattr(self, "_light_cache"):
+                self._light_cache = self._brick_field(self._light_channels, mixed_capacity)
+            self._set_volume_field("_brick_locations", locations[mixed], 4, capacity="mixed")
+            self._set_volume_field("_mixed_light_bricks", mixed, capacity="mixed")
+        if self._has_uniform_light:
+            self._set_volume_field("_light_rows", light_rows, capacity="bricks")
 
     def update_light(self):
         """Overwrite the radiance cache with direct lighting and material emission."""
@@ -459,7 +567,7 @@ class SparseSmokeScene(_OrbitScene):
 
     def update_caustics(self):
         """Trace and add caustics for the current light. Call after update_light()."""
-        if self._caustic_density is not None:
+        if self._caustic_density is not None and self._bake_frame_caustics:
             from .caustics import _caustic_power
 
             for addresses, power in _caustic_power(
@@ -506,14 +614,14 @@ class SparseSmokeScene(_OrbitScene):
         for hit in range(power.shape[0]):
             brick, voxel = addresses[hit, 0], addresses[hit, 1]
             row = brick
-            if ti.static(self._uniform_light_count):
+            if ti.static(self._has_uniform_light):
                 row = self._light_rows[brick]
             albedo = self._sample_voxel(brick, voxel, True).xyz
             radiance = (power[hit] * self._caustic_multiplier) * self._light_color[None] * albedo
-            if ti.static(self._uniform_light_count):
+            if ti.static(self._has_uniform_light):
                 if row < 0:
                     self._uniform_light_cache[-row - 1] += radiance
-            if ti.static(self._mixed_light_count):
+            if ti.static(self._has_mixed_light):
                 if row >= 0:
                     self._light_cache[row, voxel] += radiance
 
@@ -544,11 +652,11 @@ class SparseSmokeScene(_OrbitScene):
         if ti.static(self._lighting):
             row = brick
             value = ti.Vector.zero(ti.f32, self._light_channels)
-            if ti.static(self._uniform_light_count):
+            if ti.static(self._has_uniform_light):
                 row = self._light_rows[brick]
                 if row < 0:
                     value = self._uniform_light_cache[-row - 1]
-            if ti.static(self._mixed_light_count):
+            if ti.static(self._has_mixed_light):
                 if row >= 0:
                     value = self._light_cache[row, index]
             if ti.static(self._light_channels == 1):
@@ -833,6 +941,13 @@ class SparseSmokeScene(_OrbitScene):
         return normal
 
     @ti.func
+    def _volume_scale(self):
+        scale = self._scale
+        if ti.static(self._mutable_volume):
+            scale = self._world_extent[None].max()
+        return scale
+
+    @ti.func
     def _sample_light(self, voxel_center):
         light = ti.Vector([1.0, 1.0, 1.0])
         if ti.static(self._lighting):
@@ -841,7 +956,7 @@ class SparseSmokeScene(_OrbitScene):
                 visibility = self._light_transmittance(voxel_center, self._light_direction[None])
                 light += self._light_color[None] * visibility
             else:
-                pos = (voxel_center - self._world_center[None]) / self._scale
+                pos = (voxel_center - self._world_center[None]) / self._volume_scale()
                 for i in range(self._lights_pos.shape[0]):
                     offset = self._lights_pos[i] - pos
                     distance_squared = offset.dot(offset)
@@ -852,9 +967,10 @@ class SparseSmokeScene(_OrbitScene):
 
     @ti.func
     def ray_tracing(self, pos, direction):
-        origin = self._target[None] + pos * self._scale
+        scale = self._volume_scale()
+        origin = self._target[None] + pos * scale
         if ti.static(not self._interface):
-            origin += direction * (ti.max(0.0, (origin - self._world_center[None]).norm() / self._scale - 0.866025) * self._scale)
+            origin += direction * (ti.max(0.0, (origin - self._world_center[None]).norm() / scale - 0.866025) * scale)
         color = ti.Vector.zero(ti.f32, 3)
         transmittance = 1.0
         entry, end = self._volume_interval(origin, direction)

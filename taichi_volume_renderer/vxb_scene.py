@@ -206,7 +206,11 @@ def load_vxb_volume(path, density, *, frame=0):
         if not 0 <= frame < animation.frame_count:
             raise IndexError(f"VXB frame {frame} is outside [0, {animation.frame_count})")
         scene = next(islice(animation.frames, frame, None))
+    return build_vxb_frame(scene, density)
 
+
+def build_vxb_frame(scene, density):
+    """Convert an already decoded VXB frame to renderer buffers."""
     roots = sorted(scene.bricks.items())
 
     def read_roots(_read_mixed):

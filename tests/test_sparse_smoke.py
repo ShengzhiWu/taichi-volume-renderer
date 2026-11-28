@@ -13,11 +13,41 @@ from taichi_volume_renderer._ground import _thicken_ground
 from taichi_volume_renderer.sparse_data import Entity, SparseVolumeData, index_brick_values
 from taichi_volume_renderer.sparse_smoke import SparseSmokeScene
 from taichi_volume_renderer.vdb import _density_bricks
-from taichi_volume_renderer.vxb import MaterialField, VxbScene, save_vxb
+from taichi_volume_renderer.vxb import CameraPose, MaterialField, VxbScene, save_vxb
 from taichi_volume_renderer.vxb_scene import load_vxb_volume
 
 
 class SparseSmokeTest(unittest.TestCase):
+    def test_vxb_frame_reuse_preserves_render_with_changing_bricks_and_bounds(self):
+        ti.init(arch=ti.cpu)
+        self.addCleanup(ti.reset)
+        fields = (MaterialField("density", "f32"),)
+        uniform = {(0, 0, 0): 1}
+        mixed = (1,) * 256 + (0,) * 256
+        expanded = {(0, 0, 0): mixed, (2, 0, 0): mixed}
+        camera = CameraPose((4., 4., 28.), (0., 0., 0., 1.))
+        world = VxbScene(fields, ((0.,), (.2,)), (8,), uniform, camera)
+        options = dict(camera="saved", directional_light=((0., 0., 1.), (1., 1., 1.)))
+        pixels = ti.Vector.field(3, ti.f32, shape=(24, 24))
+
+        def render(scene):
+            scene.update_light()
+            scene.render(pixels)
+            return pixels.to_numpy()
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "animation.vxb"
+            save_vxb(path, world, frames=(expanded, uniform))
+            expected = [render(SparseSmokeScene.from_file(path, frame=frame, **options)) for frame in range(2)]
+            self.assertFalse(np.allclose(expected[0], expected[1]))
+            scenes = SparseSmokeScene.iter_vxb_frames(path, **options)
+            scene = next(scenes)
+            np.testing.assert_allclose(render(scene), expected[0], rtol=1e-5, atol=1e-6)
+            for frame in (1, 0):
+                self.assertIs(next(scenes), scene)
+                np.testing.assert_allclose(render(scene), expected[frame], rtol=1e-5, atol=1e-6)
+            self.assertIsNone(next(scenes, None))
+
     def test_caustic_spectrum_has_neutral_mean_rgb(self):
         rgb = _spectral_rgb(np.array([370., 570., 575., 580., 650., 730.]))
         np.testing.assert_allclose(rgb[2], .5 * (rgb[1] + rgb[3]))
