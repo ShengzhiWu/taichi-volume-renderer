@@ -1,12 +1,14 @@
 """Load native VXB brick hierarchies into renderer buffers."""
 
 from dataclasses import replace
+from itertools import islice
+from operator import index
 
 import numpy as np
 
 from .math import rotation_quaternion_to_matrix
 from .sparse_data import BrickHierarchy, Entity, SparseVolumeData
-from .vxb import _open_vxb, _read_exact
+from .vxb import _open_vxb, _read_exact, open_vxb_animation
 
 
 _NORMAL_FIELDS = ("normal_x", "normal_y", "normal_z")
@@ -81,11 +83,12 @@ def _write_mixed_indices(blocks, mixed, width, material_count):
     blocks[list(indices)] = values
 
 
-def _load_bricks(read_roots, sizes, materials, columns, density):
+def _load_bricks(read_roots, sizes, materials, columns, density, *, packed_indices):
     indexed = materials is not None
+    packed = indexed and packed_indices
     roots = []
     counts = [0, 0, 0]
-    for coord, brick in read_roots(_skip_mixed if indexed else None):
+    for coord, brick in read_roots(_skip_mixed if packed else None):
         roots.append(coord)
         _tree_counts(brick, indexed, counts)
     if not roots:
@@ -119,7 +122,7 @@ def _load_bricks(read_roots, sizes, materials, columns, density):
             mixed_row += 1
             mixed_origins[row] = origin
         if indexed:
-            if uniform:
+            if uniform or not packed:
                 blocks[row] = values
             else:
                 mixed.append((row, values))
@@ -134,7 +137,7 @@ def _load_bricks(read_roots, sizes, materials, columns, density):
         return row
 
     next_index = len(roots)
-    for index, (coord, brick) in enumerate(read_roots(_read_exact if indexed else None)):
+    for index, (coord, brick) in enumerate(read_roots(_read_exact if packed else None)):
         origin = tuple(axis * sizes[0] for axis in coord)
         next_index = _write_tree(nodes, index, next_index, 0, brick, origin, sizes, write_leaf)
     if mixed:
@@ -193,21 +196,40 @@ def restore_edited_hierarchy(data, sizes):
                    hierarchy=BrickHierarchy(sizes, nodes, origins))
 
 
-def load_vxb_volume(path, density):
-    with _open_vxb(path) as (fields, materials, sizes, camera, read_roots, *_):
-        columns = _optical_columns(fields)
-        indexed = materials is not None
-        normal_columns = [columns[name] for name in _NORMAL_FIELDS if name in columns]
-        emission_columns = [columns[name] for name in _EMISSION_FIELDS if name in columns]
-        if normal_columns and len(normal_columns) != 3:
-            raise ValueError("VXB interface normals require normal_x, normal_y, and normal_z")
-        if emission_columns and len(emission_columns) != 3:
-            raise ValueError("VXB emission requires emission_r, emission_g, and emission_b")
-        if indexed and len(materials) > 65536:
-            raise ValueError("The sparse renderer supports at most 65536 indexed VXB materials")
-        if not indexed and ("ior" in columns or normal_columns or emission_columns):
-            raise ValueError("VXB refraction, interface normals, and emission currently require indexed material rows")
-        data = _load_bricks(read_roots, sizes, materials, columns, density)
+def load_vxb_volume(path, density, *, frame=0):
+    frame = index(frame)
+    if frame == 0:
+        with _open_vxb(path) as (fields, materials, sizes, camera, read_roots, *_):
+            return _build_volume(fields, materials, sizes, camera, read_roots, density, packed_indices=True)
+
+    with open_vxb_animation(path) as animation:
+        if not 0 <= frame < animation.frame_count:
+            raise IndexError(f"VXB frame {frame} is outside [0, {animation.frame_count})")
+        scene = next(islice(animation.frames, frame, None))
+
+    roots = sorted(scene.bricks.items())
+
+    def read_roots(_read_mixed):
+        return iter(roots)
+
+    return _build_volume(scene.fields, scene.materials, scene.brick_sizes, scene.camera, read_roots, density,
+                         packed_indices=False)
+
+
+def _build_volume(fields, materials, sizes, camera, read_roots, density, *, packed_indices):
+    columns = _optical_columns(fields)
+    indexed = materials is not None
+    normal_columns = [columns[name] for name in _NORMAL_FIELDS if name in columns]
+    emission_columns = [columns[name] for name in _EMISSION_FIELDS if name in columns]
+    if normal_columns and len(normal_columns) != 3:
+        raise ValueError("VXB interface normals require normal_x, normal_y, and normal_z")
+    if emission_columns and len(emission_columns) != 3:
+        raise ValueError("VXB emission requires emission_r, emission_g, and emission_b")
+    if indexed and len(materials) > 65536:
+        raise ValueError("The sparse renderer supports at most 65536 indexed VXB materials")
+    if not indexed and ("ior" in columns or normal_columns or emission_columns):
+        raise ValueError("VXB refraction, interface normals, and emission currently require indexed material rows")
+    data = _load_bricks(read_roots, sizes, materials, columns, density, packed_indices=packed_indices)
     palette = indices = normals = emission = None
     if indexed:
         rows = np.asarray(materials, dtype=np.float32)

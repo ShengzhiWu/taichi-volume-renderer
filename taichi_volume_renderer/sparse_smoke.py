@@ -53,8 +53,11 @@ class SparseSmokeScene(_OrbitScene):
 
     @classmethod
     def from_file(cls, path, *, grid_name=None, thicken_ground=0,
-                  caustics=True, caustic_photon_density=None, **options):
+                  caustics=True, caustic_photon_density=None, frame=0, **options):
+        """Load a volume, optionally selecting a zero-based VXB animation frame."""
         suffix = Path(path).suffix.lower()
+        if frame != 0 and suffix != ".vxb":
+            raise ValueError("Frame selection requires a VXB file")
         if caustic_photon_density is not None and suffix != ".vxb":
             raise ValueError("Caustic baking requires a VXB file")
         if grid_name is not None and suffix != ".vdb":
@@ -66,7 +69,8 @@ class SparseSmokeScene(_OrbitScene):
 
             if any(name in options for name in ("materials", "index_of_refraction", "interface_normals", "emission")):
                 raise ValueError("VXB supplies material values and optical properties from the file")
-            data, palette, indices, normals, emission = load_vxb_volume(path, density=options.get("density", .22))
+            data, palette, indices, normals, emission = load_vxb_volume(
+                path, density=options.get("density", .22), frame=frame)
             data = _thicken_ground(data, thicken_ground)
             if caustics and indices is not None and options.get("directional_light") is not None and options.get("lighting", True):
                 refractive = indices != 1.
