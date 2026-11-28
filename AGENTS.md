@@ -1,5 +1,7 @@
 # Repository Collaboration Rules
 
+## Software Development and User Collaboration
+
 - For questions or investigation requests, inspect and report your findings. Changes to files, code, or project state require an explicit user request.
 - Interpret a question about a scene's resolution as asking for the model's resolution. Answer only with the model's resolution.
 - When the user asks to add a feature, parameter, keyboard shortcut, or anything else, first check the repository for an identical or similar implementation. If one exists, tell the user where to find it, how to use it, and how it differs from the request. Avoid adding duplicates.
@@ -16,4 +18,8 @@
 - Use the most straightforward implementation for every change. If a requested change needs a more complex design, explain the design and why the straightforward approach is insufficient, then obtain the user's explicit confirmation before implementing it.
 - Fix renderer defects in the renderer. Keep the original scene data and settings as the reference when diagnosing or verifying a renderer fix. Do not change geometry, materials, lighting, or other scene inputs to conceal a renderer defect.
 - Pass all generated scene data to the renderer through one scene file. Do not pass scene data through sidecar files, imported scene-generation code, or any other channel. Rendering settings, lights, and special material attributes may be supplied directly at render time, with a combined maximum of 30 scalar values (floats, integers, or booleans). Count each component of a vector, matrix, or collection separately, and use these settings only for their stated purpose.
+
+## Scene Design
+
 - When designing any scene, use material emission only for objects that emit light in reality.
+- When designing new scenes, consider uniform bricks only for regions hidden beneath multiple layers of opaque voxels or for large smoke volumes where lighting is expected to vary gradually.
