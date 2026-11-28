@@ -165,7 +165,7 @@ class SparseSmokeScene(_OrbitScene):
         Entry 0 is the ambient medium, including air outside allocated bricks.
         refraction_mode selects the dense gradient step or discrete interface optics.
         Nonzero Z-up interface_normals override the estimated normal in interface mode.
-        interface_normal_neighborhood selects "3*3*2" or "2*2*2" for estimated normals.
+        interface_normal_neighborhood selects the voxel support for estimated normals.
         emission is an optional 65,536-entry RGB table of linear outgoing radiance.
         reflection_environment optionally adds (sky RGB, sun RGB) to interface reflections.
         refractive_shadow_passthrough blends opaque refractive shadows (0) with ordinary shadows (1).
@@ -200,9 +200,16 @@ class SparseSmokeScene(_OrbitScene):
             raise ValueError("max_steps must be None or a positive 32-bit integer")
         if refraction_mode not in ("gradient", "interface"):
             raise ValueError("refraction_mode must be 'gradient' or 'interface'")
-        if interface_normal_neighborhood not in ("3*3*2", "2*2*2"):
-            raise ValueError("interface_normal_neighborhood must be '3*3*2' or '2*2*2'")
-        self._normal_stencil_width = int(interface_normal_neighborhood[0])
+        normal_stencils = {
+            "2*2*2": (2, (1.,)),
+            "3*3*2": (3, (1.,)),
+            "5*5*4": (5, (.75, .25)),
+            "11*11*8": (11, (.4, .3, .2, .1)),
+        }
+        if interface_normal_neighborhood not in normal_stencils:
+            raise ValueError("interface_normal_neighborhood must be '2*2*2', '3*3*2', '5*5*4', or '11*11*8'")
+        self._normal_stencil_width, self._normal_pair_weights = normal_stencils[interface_normal_neighborhood]
+        self._normal_stencil_layers = 2 * len(self._normal_pair_weights)
         self._refractive = index_of_refraction is not None
         if not np.isfinite(caustic_multiplier) or caustic_multiplier < 0:
             raise ValueError("caustic_multiplier must be finite and nonnegative")
@@ -909,11 +916,67 @@ class SparseSmokeScene(_OrbitScene):
             start = ti.floor(coordinate - .5) + .5
             t = coordinate - start
             return start, ti.Vector([1. - t, t]), ti.Vector([-1., 1.])
-        else:
+        elif ti.static(self._normal_stencil_width == 3):
             center = ti.floor(coordinate) + .5
             t = coordinate - center
             return (center - 1., ti.Vector([.5*(.5-t)**2, .75-t*t, .5*(.5+t)**2]),
                     ti.Vector([t-.5, -2.*t, t+.5]))
+        else:
+            width = ti.static(self._normal_stencil_width)
+            start = ti.floor(coordinate) + .5 - width // 2
+            weights = ti.Vector.zero(ti.f32, width)
+            derivatives = ti.Vector.zero(ti.f32, width)
+            scale = ti.static(3. / width)
+            for i in ti.static(range(width)):
+                t = (coordinate - (start + i)) * scale
+                distance = ti.abs(t)
+                if distance < .5:
+                    weights[i] = .75 - t * t
+                    derivatives[i] = -2. * scale * t
+                else:
+                    tail = ti.max(0., 1.5 - distance)
+                    weights[i] = .5 * tail * tail
+                    derivatives[i] = -scale * ti.math.sign(t) * tail
+            total = weights.sum()
+            weights /= total
+            derivatives = (derivatives - weights * derivatives.sum()) / total
+            return start, weights, derivatives
+
+    @ti.func
+    def _wide_normal_column(self, sample, axis, entity, rotation, position):
+        layers = ti.static(self._normal_stencil_layers)
+        indices = ti.Vector.zero(ti.f32, layers)
+        if ti.static(self._native_hierarchy and self.entity_count == 1):
+            # A column of at most eight voxels touches at most two leaf cells.
+            first = ti.cast(ti.floor(sample), ti.i32)
+            previous_cell = first >> 3
+            brick = self._normal_column_brick(first, entity)
+            for layer in range(layers):
+                voxel = first
+                voxel[axis] += layer
+                cell = voxel >> 3
+                if (cell != previous_cell).any():
+                    brick = self._normal_column_brick(voxel, entity)
+                    previous_cell = cell
+                indices[layer] = self._ior[0]
+                if brick >= 0:
+                    local = voxel & 7
+                    indices[layer] = self._ior[self._block_code(brick, local.x + 8 * local.y + 64 * local.z)]
+        else:
+            for layer in range(layers):
+                point = sample
+                point[axis] += layer
+                indices[layer] = self._ior_at(position + rotation @ point)
+        return indices
+
+    @ti.func
+    def _normal_column_brick(self, voxel, entity):
+        root_cell = voxel >> ti.static(self._root_shift)
+        root = self._find_coord(self._sectors, root_cell, self._ranges[entity])
+        brick = -1
+        if root >= 0:
+            brick, _, _ = self._native_brick(root, voxel)
+        return brick
 
     @ti.func
     def _interface_normal(self, face, axis, entity, forward):
@@ -925,14 +988,26 @@ class SparseSmokeScene(_OrbitScene):
         position = self._positions[entity]
         for i, j in ti.ndrange(self._normal_stencil_width, self._normal_stencil_width):
             sample = ti.Vector.zero(ti.f32, 3)
-            sample[axis] = face[axis] + .5
             sample[u] = start_u + i
             sample[v] = start_v + j
-            high = self._ior_at(position + rotation @ sample)
-            sample[axis] -= 1.
-            low = self._ior_at(position + rotation @ sample)
-            mean = .5 * (low + high)
-            gradient[axis] += wu[i] * wv[j] * (high - low)
+            mean, slope = 0., 0.
+            if ti.static(self._normal_stencil_layers > 2):
+                pairs = ti.static(len(self._normal_pair_weights))
+                sample[axis] = face[axis] - pairs + .5
+                column = self._wide_normal_column(sample, axis, entity, rotation, position)
+                for pair in ti.static(range(pairs)):
+                    weight = ti.static(self._normal_pair_weights[pair])
+                    low, high = column[pairs - 1 - pair], column[pairs + pair]
+                    mean += (.5 * weight) * (low + high)
+                    slope += (weight / (2 * pair + 1)) * (high - low)
+            else:
+                sample[axis] = face[axis] + .5
+                high = self._ior_at(position + rotation @ sample)
+                sample[axis] -= 1.
+                low = self._ior_at(position + rotation @ sample)
+                mean = .5 * (low + high)
+                slope = high - low
+            gradient[axis] += wu[i] * wv[j] * slope
             gradient[u] += du[i] * wv[j] * mean
             gradient[v] += wu[i] * dv[j] * mean
         normal = forward

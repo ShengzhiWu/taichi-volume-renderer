@@ -18,6 +18,28 @@ from taichi_volume_renderer.vxb_scene import load_vxb_volume
 
 
 class SparseSmokeTest(unittest.TestCase):
+    def test_wide_normal_preserves_planar_interface_across_leaf_boundaries(self):
+        ti.init(arch=ti.cpu)
+        self.addCleanup(ti.reset)
+        fields = (MaterialField("ior", "f32"),)
+        world = VxbScene(fields, ((1.,), (1.52,)), (32, 8), {(0, 0, 0): 1})
+        normals = ti.Vector.field(3, dtype=ti.f32, shape=3)
+
+        @ti.kernel
+        def sample(scene: ti.template()):
+            for i in normals:
+                face = ti.Vector([0., 7.9 + .1 * i, 14.25])
+                normals[i] = scene._interface_normal(face, 0, 0, ti.Vector([-1., 0., 0.]))
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "plane.vxb"
+            save_vxb(path, world)
+            for mode in ("5*5*4", "11*11*8"):
+                with self.subTest(mode=mode):
+                    scene = SparseSmokeScene.from_file(path, lighting=False, interface_normal_neighborhood=mode)
+                    sample(scene)
+                    np.testing.assert_allclose(normals.to_numpy(), np.tile((1., 0., 0.), (3, 1)), atol=1e-6)
+
     def test_vxb_frame_reuse_preserves_render_with_changing_bricks_and_bounds(self):
         ti.init(arch=ti.cpu)
         self.addCleanup(ti.reset)
