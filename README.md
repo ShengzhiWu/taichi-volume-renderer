@@ -51,7 +51,7 @@ The importer loads one nonnegative `FloatGrid` with zero background and uniform 
 
 VDB readers typically rely on the OpenVDB library. A general reader needs to handle several grid types, file versions, and compression options, which makes a standalone decoder more involved. We developed VXB (`.vxb`) so developers can write a decoder for their own language or runtime from a short byte-level specification.
 
-A VXB file stores one Z-up world grid and describes its material fields and brick hierarchy. The decoder reads three kinds of brick records and inflates each top-level payload with standard Deflate. VXB supports uniform bricks and a choice of indexed or direct material values. The reference codec uses only the Python standard library. See the [VXB format overview](docs/vxb.md) and [VXB v1 binary specification](docs/vxb-v1.md).
+A VXB file stores a static Z-up world grid or a sequence of frames on that grid. Frames share the material schema and brick hierarchy. Animation frames after the first store sparse changes, and each top-level payload uses standard Deflate. VXB supports uniform bricks and a choice of indexed or direct material values. The reference codec uses only the Python standard library. See the [VXB format overview](docs/vxb.md) and [VXB v2 binary specification](docs/vxb-v2.md).
 
 Open a VXB scene with the sparse viewer.
 

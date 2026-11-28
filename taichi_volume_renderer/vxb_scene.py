@@ -194,7 +194,7 @@ def restore_edited_hierarchy(data, sizes):
 
 
 def load_vxb_volume(path, density):
-    with _open_vxb(path) as (fields, materials, sizes, camera, read_roots):
+    with _open_vxb(path) as (fields, materials, sizes, camera, read_roots, *_):
         columns = _optical_columns(fields)
         indexed = materials is not None
         normal_columns = [columns[name] for name in _NORMAL_FIELDS if name in columns]

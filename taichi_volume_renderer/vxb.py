@@ -1,28 +1,31 @@
-"""Read and write VXB v1 sparse material scenes using the Python standard library."""
+"""Read and write VXB sparse voxel sequences using the Python standard library."""
 
 from __future__ import annotations
 
 from contextlib import contextmanager
 from dataclasses import dataclass
 from io import BytesIO
+from itertools import chain
 import math
 from numbers import Integral, Real
 import os
 from pathlib import Path
 import struct
 import tempfile
-from typing import Dict, Tuple, Union
+from typing import Dict, Iterator, Tuple, Union
 import zlib
 
 
-_HEADER = struct.Struct("<4sHBBIHI")
+_HEADER = struct.Struct("<4sHBBIHId")
 _ROOT = struct.Struct("<3iQII")
 _POSE = struct.Struct("<7d")
+_U16 = struct.Struct("<H")
 _U32 = struct.Struct("<I")
+_U64 = struct.Struct("<Q")
 _FIELD_TYPES = {"f32": (0, "f"), "i32": (1, "i"), "bool": (2, "B")}
 _TYPE_NAMES = tuple(_FIELD_TYPES)
 _MAGIC = b"VXB\0"
-_VERSION = 1
+_VERSION = 2
 _DIRECT_VALUES = 2
 _LEAF_VOXELS = 512
 
@@ -52,7 +55,14 @@ class VxbScene:
     camera: CameraPose | None = None
 
 
-def merge_uniform_children(children: dict[int, Brick], children_per_axis: int) -> Brick:
+@dataclass(frozen=True)
+class VxbAnimation:
+    fps: float
+    frame_count: int
+    frames: Iterator[VxbScene]
+
+
+def merge_uniform_children(children: dict[int, Brick], children_per_axis: int, *, indexed=False) -> Brick:
     """Collapse a full set of equal uniform child bricks into one value.
 
     Child slots must follow the VXB layout. Missing slots are air, so a
@@ -60,10 +70,7 @@ def merge_uniform_children(children: dict[int, Brick], children_per_axis: int) -
     """
     if children and len(children) == children_per_axis**3:
         first = next(iter(children.values()))
-        uniform = isinstance(first, Integral) or (
-            isinstance(first, tuple) and first and not isinstance(first[0], tuple)
-        )
-        if uniform and all(child == first for child in children.values()):
+        if _is_uniform(first, indexed) and all(child == first for child in children.values()):
             return first
     return children
 
@@ -151,14 +158,16 @@ def _pack_indices(indices, width, count):
             data.append(pending & 255)
             pending >>= 8
             bits -= 8
+    if bits:
+        data.append(pending)
     return data
 
 
-def _unpack_indices(data, width):
+def _unpack_indices(data, width, length=_LEAF_VOXELS):
     pending = bits = 0
     mask = (1 << width) - 1
     source = iter(data)
-    for _ in range(_LEAF_VOXELS):
+    for _ in range(length):
         while bits < width:
             pending |= next(source) << bits
             bits += 8
@@ -167,10 +176,16 @@ def _unpack_indices(data, width):
         bits -= width
 
 
-def _write_brick(stream, brick, ratios, level, width, count, row_format):
+def _is_uniform(brick, indexed):
+    return isinstance(brick, Integral) or (
+        not indexed and isinstance(brick, tuple) and brick and not isinstance(brick[0], tuple)
+    )
+
+
+def _write_brick(stream, brick, ratios, level, width, count, row_format, *, delta=False):
     if isinstance(brick, Integral):
         index = _check_index(brick, count)
-        if index == 0:
+        if index == 0 and not delta:
             raise ValueError("Omit air bricks instead of writing a uniform index of zero")
         stream.write(b"\x00" + index.to_bytes((width + 7) // 8, "little"))
     elif isinstance(brick, dict):
@@ -184,7 +199,7 @@ def _write_brick(stream, brick, ratios, level, width, count, row_format):
             _write_brick(stream, child, ratios, level + 1, width, count, row_format)
     elif not count and isinstance(brick, tuple) and brick and not isinstance(brick[0], tuple):
         payload = _pack_row(brick, *row_format)
-        if not any(row_format[1].unpack(payload)):
+        if not delta and not any(row_format[1].unpack(payload)):
             raise ValueError("Omit air bricks instead of writing a zero uniform row")
         stream.write(b"\x00" + payload)
     else:
@@ -204,23 +219,79 @@ def _write_brick(stream, brick, ratios, level, width, count, row_format):
             stream.writelines(rows)
 
 
-def _read_brick(stream, ratios, level, width, count, row_format, read_mixed=None):
+def _write_delta(stream, old, new, air, ratios, level, width, count, row_format):
+    if old is new or (isinstance(new, tuple) and old == new):
+        return
+    if _is_uniform(new, count):
+        if old != new:
+            _write_brick(stream, new, ratios, level, width, count, row_format, delta=True)
+        return
+    if isinstance(new, dict):
+        if level == len(ratios) or not new:
+            raise ValueError("Only non-leaf VXB bricks can have children")
+        capacity = ratios[level]**3
+        if any(not isinstance(slot, Integral) or not 0 <= slot < capacity for slot in new):
+            raise ValueError("VXB child slot is outside its brick")
+        old_children = old if isinstance(old, dict) else {}
+        inherited = air if isinstance(old, dict) else old
+        slots = range(capacity) if inherited != air else sorted(new.keys() | old_children.keys())
+        start = stream.tell()
+        stream.write(b"\x01" + _U32.pack(0))
+        changed = 0
+        for slot in slots:
+            entry = stream.tell()
+            stream.write(_U32.pack(slot))
+            end_of_slot = stream.tell()
+            _write_delta(stream, old_children.get(slot, inherited), new.get(slot, air),
+                         air, ratios, level + 1, width, count, row_format)
+            if stream.tell() == end_of_slot:
+                stream.seek(entry)
+                stream.truncate()
+            else:
+                changed += 1
+        end = stream.tell()
+        stream.seek(start)
+        if changed:
+            stream.write(b"\x01" + _U32.pack(changed))
+            stream.seek(end)
+        else:
+            stream.truncate()
+        return
+    if not isinstance(new, tuple) or level != len(ratios) or len(new) != _LEAF_VOXELS:
+        raise ValueError("A mixed VXB brick needs 512 values at the smallest level")
+    before = (old,) * _LEAF_VOXELS if _is_uniform(old, count) else old
+    changes = [(slot, value) for slot, (previous, value) in enumerate(zip(before, new)) if previous != value]
+    if changes:
+        slots, values = zip(*changes)
+        stream.write(b"\x03" + _U16.pack(len(slots)) + struct.pack(f"<{len(slots)}H", *slots))
+        if count:
+            stream.write(_pack_indices(values, width, count))
+        else:
+            stream.writelines(_pack_row(value, *row_format) for value in values)
+
+
+def _read_brick(stream, ratios, level, width, count, row_format, read_mixed=None, *, old=None, air=None):
     tag = _read_exact(stream, 1)[0]
     if tag == 0:
         if not count:
             row = _read_row(stream, *row_format)
-            if not any(row):
+            if old is None and not any(row):
                 raise ValueError("Invalid VXB uniform air row")
             return row
         index = int.from_bytes(_read_exact(stream, (width + 7) // 8), "little")
-        if not 0 < index < count:
+        if not (0 if old is not None else 1) <= index < count:
             raise ValueError("Invalid VXB uniform brick index")
         return index
     if tag == 1 and level < len(ratios):
         size, = _U32.unpack(_read_exact(stream, _U32.size))
         if not 0 < size <= ratios[level]**3:
             raise ValueError("Invalid VXB child count")
+        inherited = air
         children = {}
+        if isinstance(old, dict):
+            children = old.copy()
+        elif old is not None:
+            inherited = old
         previous = -1
         for _ in range(size):
             slot, = _U32.unpack(_read_exact(stream, _U32.size))
@@ -229,9 +300,37 @@ def _read_brick(stream, ratios, level, width, count, row_format, read_mixed=None
             previous = slot
             children[slot] = _read_brick(
                 stream, ratios, level + 1, width, count, row_format, read_mixed,
+                old=children.get(slot, inherited) if old is not None else None, air=air,
             )
+        if old is not None:
+            if inherited != air:
+                children = {slot: children.get(slot, inherited) for slot in range(ratios[level]**3)}
+            children = {slot: child for slot, child in children.items() if child != air}
+            return merge_uniform_children(children, ratios[level], indexed=bool(count)) if children else air
         return children
-    if tag == 2 and level == len(ratios):
+    if tag == 3 and old is not None and level == len(ratios):
+        length, = _U16.unpack(_read_exact(stream, 2))
+        if not 1 <= length <= _LEAF_VOXELS:
+            raise ValueError("Invalid VXB voxel change count")
+        slots = struct.unpack(f"<{length}H", _read_exact(stream, length * 2))
+        if slots[-1] >= _LEAF_VOXELS or any(a >= b for a, b in zip(slots, slots[1:])):
+            raise ValueError("VXB voxel slots must be sorted, unique, and in range")
+        values = [old] * _LEAF_VOXELS if _is_uniform(old, count) else list(old)
+        if count:
+            bits = length * width
+            data = _read_exact(stream, (bits + 7) // 8)
+            if bits % 8 and data[-1] >> (bits % 8):
+                raise ValueError("Invalid VXB voxel change padding")
+            updates = _unpack_indices(data, width, length)
+        else:
+            updates = (_read_row(stream, *row_format) for _ in slots)
+        for slot, value in zip(slots, updates):
+            if count and value >= count:
+                raise ValueError("Invalid VXB voxel change index")
+            values[slot] = value
+        first = values[0]
+        return first if all(value == first for value in values) else tuple(values)
+    if tag == 2 and old is None and level == len(ratios):
         if read_mixed is not None:
             size = _LEAF_VOXELS * row_format[1].size if not count else _LEAF_VOXELS * width // 8
             return read_mixed(stream, size)
@@ -247,10 +346,10 @@ def _read_brick(stream, ratios, level, width, count, row_format, read_mixed=None
     raise ValueError("Invalid VXB brick tag for this level")
 
 
-def _max_brick_bytes(ratios, width, row_size):
+def _max_brick_bytes(ratios, width, row_size, *, delta=False):
     uniform = 1 + (row_size or (width + 7) // 8)
     mixed = _LEAF_VOXELS * row_size if row_size else _LEAF_VOXELS * width // 8
-    size = max(uniform, 1 + mixed)
+    size = max(uniform, 3 + 2 * _LEAF_VOXELS + mixed if delta else 1 + mixed)
     for ratio in reversed(ratios):
         size = max(uniform, 5 + ratio**3 * (4 + size))
     return size
@@ -261,11 +360,12 @@ def _open_vxb(path):
     with open(path, "rb") as stream:
         file_size = stream.seek(0, os.SEEK_END)
         stream.seek(0)
-        magic, version, flags, levels, count, field_count, root_count = _HEADER.unpack(
+        magic, version, flags, levels, count, field_count, frame_count, fps = _HEADER.unpack(
             _read_exact(stream, _HEADER.size))
         direct = bool(flags & _DIRECT_VALUES)
         if (magic != _MAGIC or version != _VERSION or flags & ~3 or not 1 <= levels <= 28
-                or direct != (count == 0) or not field_count or (count == 1 and root_count)):
+                or direct != (count == 0) or not field_count or not frame_count
+                or not math.isfinite(fps) or fps <= 0):
             raise ValueError("Invalid or unsupported VXB header")
         sizes = tuple(1 << power for power in _read_exact(stream, levels))
         ratios = _brick_ratios(sizes)
@@ -283,29 +383,43 @@ def _open_vxb(path):
             fields.append(MaterialField(_read_exact(stream, length).decode("utf-8"), _TYPE_NAMES[tag]))
         _, row_layout = _material_layout(fields)
         rows_end = stream.tell() + row_layout.size * count
-        payload_start = rows_end + root_count * _ROOT.size
-        if payload_start > file_size:
-            raise ValueError("Truncated VXB material table or brick directory")
+        directory_start = file_size - frame_count * _U64.size
+        if directory_start < rows_end + frame_count * _U32.size:
+            raise ValueError("Truncated VXB material table or frame directory")
         row_format = (fields, row_layout)
         rows = None if direct else tuple(_read_row(stream, *row_format) for _ in range(count))
         width = (count - 1).bit_length() if count else 0
-        max_raw = _max_brick_bytes(ratios, width, row_layout.size if direct else 0)
-        entries = []
-        previous = None
-        expected_offset = payload_start
-        for _ in range(root_count):
-            x, y, z, offset, packed, raw = _ROOT.unpack(_read_exact(stream, _ROOT.size))
-            coord = (x, y, z)
-            if ((previous is not None and coord <= previous) or offset != expected_offset
-                    or not 0 < packed <= file_size - offset or not 0 < raw <= max_raw):
-                raise ValueError("Invalid VXB brick directory")
-            entries.append((coord, packed, raw))
-            previous = coord
-            expected_offset += packed
-        if expected_offset != file_size:
-            raise ValueError("Unexpected bytes after the VXB brick payloads")
+        stream.seek(directory_start)
+        offsets = tuple(offset for offset, in _U64.iter_unpack(
+            _read_exact(stream, frame_count * _U64.size))) + (directory_start,)
+        if offsets[0] != rows_end or any(end - start < _U32.size for start, end in zip(offsets, offsets[1:])):
+            raise ValueError("Invalid VXB frame directory")
+        air = _read_row(BytesIO(bytes(row_layout.size)), *row_format) if direct else 0
 
-        def read_roots(read_mixed=None):
+        def read_roots(read_mixed=None, *, frame=0, previous_roots=None):
+            start, end = offsets[frame], offsets[frame + 1]
+            stream.seek(start)
+            root_count, = _U32.unpack(_read_exact(stream, _U32.size))
+            payload_start = stream.tell()
+            directory_start = end - root_count * _ROOT.size
+            if directory_start < payload_start or (count == 1 and root_count):
+                raise ValueError("Invalid VXB frame brick count")
+            max_raw = _max_brick_bytes(ratios, width, row_layout.size if direct else 0, delta=frame != 0)
+            entries = []
+            previous = None
+            expected_offset = payload_start
+            stream.seek(directory_start)
+            for _ in range(root_count):
+                x, y, z, offset, packed, raw = _ROOT.unpack(_read_exact(stream, _ROOT.size))
+                coord = (x, y, z)
+                if ((previous is not None and coord <= previous) or offset != expected_offset
+                        or not 0 < packed <= directory_start - offset or not 0 < raw <= max_raw):
+                    raise ValueError("Invalid VXB brick directory")
+                entries.append((coord, packed, raw))
+                previous = coord
+                expected_offset += packed
+            if expected_offset != directory_start:
+                raise ValueError("Unexpected bytes after the VXB brick payloads")
             stream.seek(payload_start)
             for coord, packed, raw in entries:
                 inflater = zlib.decompressobj(-15)
@@ -316,31 +430,85 @@ def _open_vxb(path):
                 if len(data) != raw or not inflater.eof or inflater.unused_data:
                     raise ValueError("Invalid VXB decompressed brick size")
                 payload = BytesIO(data)
-                brick = _read_brick(payload, ratios, 0, width, count, row_format, read_mixed)
+                old = previous_roots.get(coord, air) if frame else None
+                brick = _read_brick(payload, ratios, 0, width, count, row_format, read_mixed, old=old, air=air)
                 if payload.read(1):
                     raise ValueError("Unexpected bytes at the end of a VXB brick")
                 yield coord, brick
 
-        yield tuple(fields), rows, sizes, camera, read_roots
+        yield tuple(fields), rows, sizes, camera, read_roots, frame_count, fps, air
 
 
 def load_vxb(path) -> VxbScene:
-    """Read material rows, all brick levels, and any initial camera pose."""
-    with _open_vxb(path) as (fields, rows, sizes, camera, read_roots):
+    """Read the first frame, its shared material schema, and initial camera."""
+    with _open_vxb(path) as (fields, rows, sizes, camera, read_roots, *_):
         return VxbScene(fields, rows, sizes, dict(read_roots()), camera)
 
 
-def save_vxb(path, scene):
-    """Encode a VXB scene and replace the destination after a successful write."""
+@contextmanager
+def open_vxb_animation(path):
+    """Read frames sequentially. Treat yielded brick mappings as read-only."""
+    with _open_vxb(path) as (fields, rows, sizes, camera, read_roots, frame_count, fps, air):
+        def frames():
+            bricks = dict(read_roots())
+            yield VxbScene(fields, rows, sizes, bricks, camera)
+            for frame in range(1, frame_count):
+                updated = bricks.copy()
+                for coord, brick in read_roots(frame=frame, previous_roots=bricks):
+                    if brick == air:
+                        updated.pop(coord, None)
+                    else:
+                        updated[coord] = brick
+                bricks = updated
+                yield VxbScene(fields, rows, sizes, bricks, camera)
+
+        yield VxbAnimation(fps, frame_count, frames())
+
+
+def _write_frame(stream, bricks, previous, air, ratios, width, count, row_format):
+    if len(bricks) >= 2**32 or (count == 1 and bricks):
+        raise ValueError("Invalid VXB frame brick count")
+    coords = sorted(bricks if previous is None else bricks.keys() | previous.keys())
+    start = stream.tell()
+    stream.write(_U32.pack(0))
+    entries = []
+    for coord in coords:
+        payload = BytesIO()
+        if previous is None:
+            _write_brick(payload, bricks[coord], ratios, 0, width, count, row_format)
+        else:
+            _write_delta(payload, previous.get(coord, air), bricks.get(coord, air),
+                         air, ratios, 0, width, count, row_format)
+        if not payload.tell():
+            continue
+        raw = payload.getvalue()
+        deflater = zlib.compressobj(wbits=-15)
+        packed = deflater.compress(raw) + deflater.flush()
+        entries.append(_ROOT.pack(*coord, stream.tell(), len(packed), len(raw)))
+        stream.write(packed)
+    stream.writelines(entries)
+    end = stream.tell()
+    stream.seek(start)
+    stream.write(_U32.pack(len(entries)))
+    stream.seek(end)
+
+
+def save_vxb(path, scene, *, frames=(), fps=24.):
+    """Write the initial scene and an iterable of subsequent brick mappings.
+
+    The writer compares consecutive mappings. Leave previously yielded bricks
+    unchanged; new frames can reuse unchanged subtrees.
+    """
     ratios = _brick_ratios(scene.brick_sizes)
     direct = scene.materials is None
     count = 0 if direct else len(scene.materials)
-    if (not direct and not 1 <= count < 2**32) or not 1 <= len(scene.fields) < 2**16 or len(scene.bricks) >= 2**32:
+    if (not direct and not 1 <= count < 2**32) or not 1 <= len(scene.fields) < 2**16:
         raise ValueError("VXB scene counts exceed the format limits")
-    if count == 1 and scene.bricks:
-        raise ValueError("A VXB file with only air cannot contain bricks")
+    if not math.isfinite(fps) or fps <= 0:
+        raise ValueError("VXB frame rate must be finite and positive")
     descriptors, row_layout = _material_layout(scene.fields)
     row_format = (scene.fields, row_layout)
+    air = _read_row(BytesIO(bytes(row_layout.size)), *row_format) if direct else 0
     width = (count - 1).bit_length() if count else 0
     camera = scene.camera
     flags = int(camera is not None) | (_DIRECT_VALUES if direct else 0)
@@ -348,8 +516,7 @@ def save_vxb(path, scene):
     with tempfile.TemporaryDirectory(dir=path.parent) as scratch:
         temporary = Path(scratch) / "scene.vxb"
         with temporary.open("wb") as stream:
-            stream.write(_HEADER.pack(_MAGIC, _VERSION, flags, len(scene.brick_sizes),
-                                      count, len(scene.fields), len(scene.bricks)))
+            stream.seek(_HEADER.size)
             stream.write(bytes(int(size).bit_length() - 1 for size in scene.brick_sizes))
             if camera is not None:
                 values = (*camera.position, *camera.rotation)
@@ -362,17 +529,16 @@ def save_vxb(path, scene):
                 for row in scene.materials:
                     stream.write(_pack_row(row, *row_format))
 
-            directory = stream.tell()
-            stream.seek(directory + len(scene.bricks) * _ROOT.size)
-            entries = []
-            for coord, brick in sorted(scene.bricks.items()):
-                payload = BytesIO()
-                _write_brick(payload, brick, ratios, 0, width, count, row_format)
-                raw = payload.getvalue()
-                deflater = zlib.compressobj(wbits=-15)
-                packed = deflater.compress(raw) + deflater.flush()
-                entries.append(_ROOT.pack(*coord, stream.tell(), len(packed), len(raw)))
-                stream.write(packed)
-            stream.seek(directory)
-            stream.writelines(entries)
+            offsets = []
+            previous = None
+            for bricks in chain((scene.bricks,), frames):
+                if len(offsets) == 2**32 - 1:
+                    raise ValueError("VXB frame count exceeds the format limit")
+                offsets.append(stream.tell())
+                _write_frame(stream, bricks, previous, air, ratios, width, count, row_format)
+                previous = bricks
+            stream.writelines(_U64.pack(offset) for offset in offsets)
+            stream.seek(0)
+            stream.write(_HEADER.pack(_MAGIC, _VERSION, flags, len(scene.brick_sizes),
+                                      count, len(scene.fields), len(offsets), fps))
         os.replace(temporary, path)

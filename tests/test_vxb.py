@@ -13,7 +13,7 @@ _SPEC = importlib.util.spec_from_file_location("vxb", _CODEC_PATH)
 vxb = importlib.util.module_from_spec(_SPEC)
 sys.modules[_SPEC.name] = vxb
 _SPEC.loader.exec_module(vxb)
-_FIXTURE = Path(__file__).with_name("fixtures") / "vxb-v1.vxb"
+_FIXTURE = Path(__file__).with_name("fixtures") / "vxb-v2.vxb"
 
 
 class VxbTest(unittest.TestCase):
@@ -72,8 +72,11 @@ class VxbTest(unittest.TestCase):
             vxb.save_vxb(path, scene)
             self.assertEqual(vxb.load_vxb(path), scene)
             encoded = path.read_bytes()
-            self.assertEqual(struct.unpack_from("<4sHBBIHI", encoded), (b"VXB\0", 1, 2, 2, 0, 3, 2))
-            first_entry = 18 + 2 + sum(3 + len(field.name) for field in fields)
+            self.assertEqual(struct.unpack_from("<4sHBBIHId", encoded), (b"VXB\0", 2, 2, 2, 0, 3, 1, 24.))
+            start, = struct.unpack_from("<Q", encoded, len(encoded) - 8)
+            self.assertEqual(start, 26 + 2 + sum(3 + len(field.name) for field in fields))
+            self.assertEqual(struct.unpack_from("<I", encoded, start), (2,))
+            first_entry = len(encoded) - 8 - 2 * 28
             payloads = []
             for entry in (first_entry, first_entry + 28):
                 _, _, _, offset, size, raw_size = struct.unpack_from("<3iQII", encoded, entry)
@@ -83,6 +86,45 @@ class VxbTest(unittest.TestCase):
             self.assertEqual(payloads[0], b"\x00" + struct.pack("<fBi", *uniform))
             self.assertEqual(payloads[1], b"\x01" + struct.pack("<II", 1, 0) + b"\x02"
                              + b"".join(struct.pack("<fBi", *row) for row in rows))
+
+    def test_animation_brick_transitions(self):
+        fields = (vxb.MaterialField("density", "f32"),)
+        root, retained = (0, 0, 0), (1, 0, 0)
+        for materials, air, stone, water in (
+            (((0.,), (.25,), (.5,)), 0, 1, 2),
+            (None, (0.,), (.25,), (.5,)),
+        ):
+            with self.subTest(materials=materials), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "animation.vxb"
+                unchanged = {0: stone}
+                initial = {root: stone, retained: unchanged}
+                mixed = (air, water) + (water,) * 510
+                frames = [
+                    {root: water, retained: unchanged},
+                    {root: {0: mixed, **dict.fromkeys(range(1, 8), water)}, retained: unchanged},
+                    {root: {0: water}, retained: unchanged},
+                    {root: stone, retained: unchanged},
+                    {retained: unchanged},
+                    {retained: unchanged},
+                ]
+                scene = vxb.VxbScene(fields, materials, (16, 8), initial)
+                vxb.save_vxb(path, scene, frames=iter(frames), fps=30.)
+                self.assertEqual(vxb.load_vxb(path), scene)
+                with vxb.open_vxb_animation(path) as animation:
+                    self.assertEqual((animation.frame_count, animation.fps), (7, 30.))
+                    decoded = list(animation.frames)
+                self.assertEqual([frame.bricks for frame in decoded], [initial, *frames])
+                self.assertIs(decoded[0].bricks[retained], decoded[-1].bricks[retained])
+
+                encoded = path.read_bytes()
+                offsets = struct.unpack_from("<7Q", encoded, len(encoded) - 56)
+                self.assertEqual(struct.unpack_from("<I", encoded, offsets[-1]), (0,))
+                entry = offsets[3] - 28
+                _, _, _, offset, size, _ = struct.unpack_from("<3iQII", encoded, entry)
+                raw = zlib.decompress(encoded[offset:offset + size], wbits=-15)
+                value = b"\0" if materials else struct.pack("<f", 0.)
+                self.assertEqual(raw, b"\x01" + struct.pack("<II", 1, 0) + b"\x03"
+                                 + struct.pack("<HH", 1, 0) + value)
 
 
 if __name__ == "__main__":

@@ -1,6 +1,6 @@
 # VXB sparse voxel scenes
 
-VXB (`.vxb`) is the sparse voxel scene format developed for taichi-volume-renderer. A VXB file contains one Z-up world grid, its material schema, its brick hierarchy, and an optional initial camera pose. A decoder can read the entire scene from that one file. The format has a byte-level specification and a standalone Python codec that uses only the standard library. See the [VXB v1 specification](vxb-v1.md) and [reference codec](../taichi_volume_renderer/vxb.py).
+VXB (`.vxb`) is the sparse voxel scene format developed for taichi-volume-renderer. A VXB file contains a static Z-up world grid or an animation on that grid, with a shared material schema, brick hierarchy, and optional initial camera pose. The format has a byte-level specification and a standalone Python codec that uses only the standard library. See the [VXB v2 specification](vxb-v2.md) and [reference codec](../taichi_volume_renderer/vxb.py).
 
 ## Material storage
 
@@ -17,7 +17,15 @@ The file header selects the mode. Both modes use the same brick layout.
 
 The file declares its brick sizes from largest to smallest. For example, a file can use `[128, 8]` or `[128, 32, 8]`. Missing bricks represent air. A uniform brick stores one material for its entire volume, even for a large block of solid rock or water. A brick with children lists only the child slots it uses. Mixed bricks at the smallest level store values for all 512 voxels in an 8³ grid.
 
-A directory gives the offset and sizes of each top-level brick. Each top-level brick and its descendants are compressed as an independent raw Deflate stream, so a reader can access one top-level brick without inflating the others. An [annotated sample file](vxb-v1.md#decoder-reference) illustrates the hierarchy, uniform bricks, and cross-byte indices.
+A directory gives the offset and sizes of each top-level brick in a frame. Each top-level brick and its descendants are compressed as an independent raw Deflate stream, so a reader can access one top-level brick without inflating the others. An [annotated sample file](vxb-v2.md#decoder-reference) illustrates the hierarchy, uniform bricks, and cross-byte indices.
+
+## Animation
+
+The first frame stores the initial grid. Later frames record changes relative to the previous frame, including whole-brick replacements and updates to individual voxels. Missing entries retain their previous values. An explicit air value clears a brick or voxel. Indexed animations share one material table.
+
+Pass `frames` to `save_vxb(path, scene, frames=frames, fps=24)` as an iterable of complete top-level brick mappings after the initial scene. The writer computes the differences as it consumes the iterable. Use `open_vxb_animation(path)` as a context manager and iterate over its `.frames` to read reconstructed `VxbScene` objects. Treat their brick mappings as read-only since unchanged subtrees are shared. The context also exposes `.fps` and `.frame_count`. To reach a later frame, apply the preceding deltas in order.
+
+`load_vxb()` and the sparse viewer open the first frame. Version 2 readers expect version 2 files.
 
 ## Open a scene
 
