@@ -8,9 +8,7 @@ import numpy as np
 import taichi as ti
 
 from ._caustic_spectrum import SPECTRAL_RGB, WAVELENGTHS_NM
-from ._smoke import (INTERFACE_ENTRY_OFFSET, REFRACTIVE_MAX_STEPS,
-                     crosses_refractive_interface,
-                     follow_refractive_interface, intersect_box)
+from ._smoke import INTERFACE_ENTRY_OFFSET, REFRACTIVE_MAX_STEPS, crosses_refractive_interface, intersect_box
 
 
 DEFAULT_PHOTON_DENSITY = 6
@@ -67,12 +65,13 @@ def _trace(scene: ti.template(), origins: ti.types.ndarray(dtype=ti.math.vec3, n
             ambient += dispersion * (ambient - 1.)
             previous = ambient
             previous_code, interfaces = 0, 0
+            previous_voxel = ti.Vector.zero(ti.i32, 3)
             power = 1.
             refracted = False
             for _ in range(steps):
                 if not ((pos >= lower).all() and (pos < upper).all()):
                     break
-                distance, brick, voxel, _coords = scene._lookup(pos, ray, 0., 1e30, 0, exact_voxel=True)
+                distance, brick, voxel, coordinates = scene._lookup(pos, ray, 0., 1e30, 0, exact_voxel=True)
                 code = 0
                 if brick >= 0:
                     code = scene._block_code(brick, voxel)
@@ -85,22 +84,19 @@ def _trace(scene: ti.template(), origins: ti.types.ndarray(dtype=ti.math.vec3, n
                         weights[photon] = power
                     break
                 if crosses_refractive_interface(previous, medium, ambient, occupied, interfaces):
-                    normal = ti.Vector.zero(ti.f32, 3)
-                    if ti.static(scene._has_interface_normals):
-                        if medium != ambient:
-                            normal = scene._interface_normals[code]
-                        if normal.norm_sqr() == 0. and previous != ambient:
-                            normal = scene._interface_normals[previous_code]
-                    pos, ray, fresnel, reflected, _mirror = follow_refractive_interface(
-                        pos, ray, previous, medium, .5, 1., normal, scene._ior_at,
+                    face_voxel = coordinates if previous == ambient else previous_voxel
+                    pos, ray, fresnel, reflected, _mirror = scene._refract_voxel_interface(
+                        pos, ray, 0, face_voxel, previous, medium, ambient, previous_code, code,
                     )
                     interfaces += 1
                     if reflected:
                         continue
                     power *= 1. - fresnel
                     refracted = True
-                    distance = 0.
+                    previous, previous_code, previous_voxel = medium, code, coordinates
+                    continue
                 previous, previous_code = medium, code
+                previous_voxel = coordinates
                 pos += ray * ti.max(.5, distance + .003)
 
 

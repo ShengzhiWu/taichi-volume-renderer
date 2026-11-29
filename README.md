@@ -250,7 +250,7 @@ For dense `DisplayWindow(...)` and `plot_volume()`, pass an `index_of_refraction
 
 With refraction enabled, camera rays are limited to 10000 steps by default. Straight rays have no default step limit. To set the limit explicitly, use `ray_tracing_max_steps=N` for dense scenes or `max_steps=N` for sparse scenes in Python. The sparse CLI uses `--max-steps N`. The sparse renderer counts steps skipped through empty space toward the limit.
 
-For sparse camera rays, `--interface-normal-neighborhood "3*3*2"` (the default) uses 18 voxels for the estimated normal at a crossed face. Use `"2*2*2"` for the trilinear gradient from eight voxels, or `"5*5*4"` and `"11*11*8"` for wider smoothing with 100 and 968 voxels respectively. The Python argument is `interface_normal_neighborhood`. Material-supplied normals take precedence.
+Sparse camera rays in interface mode and caustic photons share the same voxel face normal estimator. The option `--interface-normal-neighborhood "3*3*2"` (the default) uses 18 voxels. Use `"2*2*2"` for the trilinear gradient from eight voxels, or `"5*5*4"` and `"11*11*8"` for wider smoothing with 100 and 968 voxels respectively. The Python argument is `interface_normal_neighborhood`. Material-supplied normals take precedence.
 
 The examples pictured below explicitly use `refraction_mode="gradient"` to reproduce the illustrated continuous-gradient behavior. Run the glass ball with `python -m examples.refraction`, the fluid example with `python -m examples.pbf3d`, or the mirage with `python -m examples.mirage`.
 

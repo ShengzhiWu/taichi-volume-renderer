@@ -1016,6 +1016,26 @@ class SparseSmokeScene(_OrbitScene):
         return normal
 
     @ti.func
+    def _refract_voxel_interface(self, point, direction, entity, voxel, before, after, ambient,
+                                 previous_code, code):
+        face, axis, forward = self._interface_face(point, direction, entity, voxel, before == ambient)
+        normal = ti.Vector.zero(ti.f32, 3)
+        if ti.static(self._has_interface_normals):
+            if after != ambient:
+                normal = self._interface_normals[code]
+            if normal.norm_sqr() == 0. and before != ambient:
+                normal = self._interface_normals[previous_code]
+        if normal.norm_sqr() == 0.:
+            normal = self._interface_normal(face, axis, entity, forward)
+        bent, fresnel, reflected, mirror = refract_at_interface(direction, normal, before, after)
+        side = -1. if reflected else 1.
+        if bent.dot(forward) * side <= 0.:
+            bent, fresnel, reflected, mirror = refract_at_interface(direction, forward, before, after)
+            side = -1. if reflected else 1.
+        origin = self._positions[entity] + self._rotations[entity] @ face
+        return origin + forward * (side * INTERFACE_ENTRY_OFFSET), bent, fresnel, reflected, mirror
+
+    @ti.func
     def _volume_scale(self):
         scale = self._scale
         if ti.static(self._mutable_volume):
@@ -1118,25 +1138,10 @@ class SparseSmokeScene(_OrbitScene):
                     face_entity, face_voxel = previous_entity, previous_voxel
                     if entering:
                         face_entity, face_voxel = medium_entity, medium_voxel
-                    face, axis, forward = self._interface_face(origin, direction, face_entity, face_voxel, entering)
-                    normal = ti.Vector.zero(ti.f32, 3)
-                    if ti.static(self._use_interface_normals):
-                        if medium != self._ior[0]:
-                            normal = self._interface_normals[medium_code]
-                        if normal.norm_sqr() == 0. and previous_medium != self._ior[0]:
-                            normal = self._interface_normals[previous_code]
-                    if normal.norm_sqr() == 0.:
-                        normal = self._interface_normal(face, axis, face_entity, forward)
-                    bent, fresnel, reflected, mirror = refract_at_interface(direction, normal, previous_medium, medium)
-                    side = -1. if reflected else 1.
-                    if bent.dot(forward) * side <= 0.:
-                        bent, fresnel, reflected, mirror = refract_at_interface(
-                            direction, forward, previous_medium, medium,
-                        )
-                        side = -1. if reflected else 1.
-                    direction = bent
-                    origin = self._positions[face_entity] + self._rotations[face_entity] @ face
-                    origin += forward * (side * INTERFACE_ENTRY_OFFSET)
+                    origin, direction, fresnel, reflected, mirror = self._refract_voxel_interface(
+                        origin, direction, face_entity, face_voxel, previous_medium, medium,
+                        self._ior[0], previous_code, medium_code,
+                    )
                     interfaces += 1
                     if reflected:
                         continue

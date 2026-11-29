@@ -8,7 +8,7 @@ import numpy as np
 import taichi as ti
 
 from taichi_volume_renderer import DisplayWindow
-from taichi_volume_renderer.caustics import _spectral_rgb
+from taichi_volume_renderer.caustics import _find_refraction, _spectral_rgb, _trace
 from taichi_volume_renderer._ground import _thicken_ground
 from taichi_volume_renderer.sparse_data import Entity, SparseVolumeData, index_brick_values
 from taichi_volume_renderer.sparse_smoke import SparseSmokeScene
@@ -18,6 +18,37 @@ from taichi_volume_renderer.vxb_scene import load_vxb_volume
 
 
 class SparseSmokeTest(unittest.TestCase):
+    def test_caustic_photon_crosses_both_faces_of_glass_slab(self):
+        ti.init(arch=ti.cpu)
+        self.addCleanup(ti.reset)
+        fields = (MaterialField("density", "f32"), MaterialField("ior", "f32"))
+        layer_codes = (1, 0, 0, 2, 0, 0, 0, 0)
+        brick = tuple(code for code in layer_codes for _ in range(64))
+        world = VxbScene(fields, ((0., 1.), (.2, 1.), (.001, 1.5)), (8,), {(0, 0, 0): brick})
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "slab.vxb"
+            save_vxb(path, world)
+            scene = SparseSmokeScene.from_file(
+                path, directional_light=((0., 0., 1.), (1., 1., 1.)),
+                interface_normal_neighborhood="11*11*8",
+            )
+
+        direction, lower, upper = (0., 0., -1.), (0., 0., 0.), (8., 8., 8.)
+        for spectral in (False, True):
+            with self.subTest(spectral=spectral):
+                origins = np.array([[4., 4., 9.]], dtype=np.float32)
+                remaining = np.zeros(1, dtype=np.int32)
+                offsets = np.array([.1 if spectral else 0.], dtype=np.float32)
+                hits = np.empty((1, 2), dtype=np.int32)
+                weights = np.empty(1, dtype=np.float32)
+                if spectral:
+                    _find_refraction(scene, origins, direction, lower, upper, remaining)
+                _trace(scene, origins, direction, lower, upper, offsets, spectral, remaining, hits, weights)
+                np.testing.assert_array_equal(hits, [[0, 36]])
+                ior = 1.55 if spectral else 1.5
+                transmission = 1. - ((ior - 1.) / (ior + 1.))**2
+                np.testing.assert_allclose(weights, [transmission**2], rtol=1e-6)
+
     def test_wide_normal_preserves_planar_interface_across_leaf_boundaries(self):
         ti.init(arch=ti.cpu)
         self.addCleanup(ti.reset)
