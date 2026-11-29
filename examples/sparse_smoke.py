@@ -55,7 +55,8 @@ def main():
     parser.add_argument("--interface-normal-neighborhood", choices=("2*2*2", "3*3*2", "5*5*4", "11*11*8"),
                         default="3*3*2",
                         help="Voxel neighborhood for estimated interface normals (default: 3*3*2)")
-    parser.add_argument("--step", type=float, default=1.0, help="Camera ray step in voxel units")
+    parser.add_argument("--step", type=float, default=1.0,
+                        help="Camera ray step in voxel units (reference length for interface refraction)")
     parser.add_argument("--light-step", type=float, default=3.0, help="Shadow ray step in voxel units")
     parser.add_argument("--max-steps", type=int,
                         help="Camera ray step limit (default: 10000 with refraction, unlimited otherwise)")

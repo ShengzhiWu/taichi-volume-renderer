@@ -366,6 +366,10 @@ class SparseSmokeScene(_OrbitScene):
         self._regular_brick_count = self.brick_count - len(data.uniform_bricks)
         self._has_uniform_bricks = bool(data.uniform_bricks)
         self._native_hierarchy = data.hierarchy is not None
+        if self._native_hierarchy and self._mutable_volume:
+            if not hasattr(self, "_uniform_leaf_start"):
+                self._uniform_leaf_start = ti.field(ti.i32, shape=())
+            self._uniform_leaf_start[None] = self._regular_brick_count
         self._root_shift = data.hierarchy.sizes[0].bit_length() - 1 if self._native_hierarchy else 7
         if self.sector_count:
             self._set_volume_field("_sectors", data.sectors, 3, capacity="sectors")
@@ -748,15 +752,18 @@ class SparseSmokeScene(_OrbitScene):
         sector_cell = voxel >> ti.static(self._root_shift)
         next_sample = t
         brick, index = -1, 0
+        leaf_shift = 0
         if (sector_cell >= lower).all() and (sector_cell < upper).all():
             sector = -1
             if ti.static(self.sector_count):
                 sector = self._find_coord(self._sectors, sector_cell, self._ranges[entity])
                 if sector >= 0:
                     if ti.static(self._native_hierarchy):
-                        brick, index, shift = self._native_brick(sector, voxel)
+                        brick, index, leaf_shift = self._native_brick(sector, voxel)
                         if brick < 0:
-                            next_sample += _distance_to_cell_exit(p, local_direction, voxel >> shift, 1 << shift)
+                            next_sample += _distance_to_cell_exit(
+                                p, local_direction, voxel >> leaf_shift, 1 << leaf_shift,
+                            )
                     else:
                         brick_cell = voxel >> 3
                         local_brick = brick_cell - sector_cell * 16
@@ -784,9 +791,18 @@ class SparseSmokeScene(_OrbitScene):
             if entry < exit:
                 next_sample = entry
         if ti.static(voxel_span):
+            span_shift = 0
             if brick >= 0:
-                next_sample = t + _distance_to_cell_exit(p, local_direction, voxel, 1)
-        return next_sample, brick, index, voxel
+                if ti.static(self._native_hierarchy and self.entity_count == 1):
+                    first_uniform = self._regular_brick_count
+                    if ti.static(self._mutable_volume):
+                        first_uniform = self._uniform_leaf_start[None]
+                    if brick >= first_uniform:
+                        span_shift = leaf_shift
+                next_sample = t + _distance_to_cell_exit(p, local_direction, voxel >> span_shift, 1 << span_shift)
+            return next_sample, brick, index, voxel, span_shift
+        else:
+            return next_sample, brick, index, voxel
 
     @ti.func
     def _advance(self, t, next_sample, step):
@@ -895,20 +911,22 @@ class SparseSmokeScene(_OrbitScene):
         return index
 
     @ti.func
-    def _interface_face(self, point, direction, entity, voxel, entering):
+    def _interface_face(self, point, direction, entity, voxel, entering, cell_shift):
         rotation = self._rotations[entity]
         local = rotation.transpose() @ (point - self._positions[entity])
         ray = rotation.transpose() @ direction
         distance = -1e30 if entering else 1e30
         axis = 0
+        cell_lower = (voxel >> cell_shift) << cell_shift
+        cell_width = 1 << cell_shift
         for i in ti.static(range(3)):
             if ray[i] != 0.:
-                plane = voxel[i] + int((ray[i] < 0.) == entering)
+                plane = cell_lower[i] + int((ray[i] < 0.) == entering) * cell_width
                 candidate = (plane - local[i]) / ray[i]
                 if (entering and candidate > distance) or (not entering and candidate < distance):
                     distance, axis = candidate, i
         face = local + ray * distance
-        face[axis] = voxel[axis] + int((ray[axis] < 0.) == entering)
+        face[axis] = cell_lower[axis] + int((ray[axis] < 0.) == entering) * cell_width
         forward = ti.Vector.zero(ti.f32, 3)
         forward[axis] = 1. if ray[axis] > 0. else -1.
         return face, axis, rotation @ forward
@@ -1020,8 +1038,8 @@ class SparseSmokeScene(_OrbitScene):
 
     @ti.func
     def _refract_voxel_interface(self, point, direction, entity, voxel, before, after, ambient,
-                                 previous_code, code):
-        face, axis, forward = self._interface_face(point, direction, entity, voxel, before == ambient)
+                                 previous_code, code, cell_shift=0):
+        face, axis, forward = self._interface_face(point, direction, entity, voxel, before == ambient, cell_shift)
         normal = ti.Vector.zero(ti.f32, 3)
         if ti.static(self._has_interface_normals):
             if after != ambient:
@@ -1075,7 +1093,7 @@ class SparseSmokeScene(_OrbitScene):
         index = ti.ceil(entry / self._step)
         previous_steps = 0.
         previous_medium, previous_code, interfaces = 1., 0, 0
-        previous_entity = 0
+        previous_entity, previous_span_shift = 0, 0
         previous_voxel = ti.Vector.zero(ti.i32, 3)
         lower, upper = origin, origin
         if ti.static(self._refractive):
@@ -1106,15 +1124,19 @@ class SparseSmokeScene(_OrbitScene):
             lit_color = ti.Vector.zero(ti.f32, 3)
             medium = 1.
             medium_code = 0
-            medium_entity = 0
+            medium_entity, medium_span_shift = 0, 0
             medium_voxel = ti.Vector.zero(ti.i32, 3)
-            has_brick = False
             if ti.static(self._refractive):
                 medium = self._ior[0]
             for entity in range(self.entity_count):
-                next_entity_sample, brick, voxel, coordinates = self._lookup(
-                    origin, direction, t, 1e30, entity, voxel_span=self._interface,
-                )
+                next_entity_sample, brick, voxel = 1e30, -1, 0
+                coordinates, span_shift = ti.Vector.zero(ti.i32, 3), 0
+                if ti.static(self._interface):
+                    next_entity_sample, brick, voxel, coordinates, span_shift = self._lookup(
+                        origin, direction, t, 1e30, entity, voxel_span=True,
+                    )
+                else:
+                    next_entity_sample, brick, voxel, coordinates = self._lookup(origin, direction, t, 1e30, entity)
                 next_sample = ti.min(next_sample, next_entity_sample)
                 if brick >= 0:
                     material = self._sample_voxel(brick, voxel, True)
@@ -1136,18 +1158,19 @@ class SparseSmokeScene(_OrbitScene):
                                 medium_code = code
                             if ti.static(self._interface):
                                 medium_entity, medium_voxel = entity, coordinates
-                        if ti.static(self._interface):
-                            has_brick = True
+                                medium_span_shift = span_shift
 
             if ti.static(self._interface):
                 if crosses_refractive_interface(previous_medium, medium, self._ior[0], density != 0., interfaces):
                     entering = previous_medium == self._ior[0]
                     face_entity, face_voxel = previous_entity, previous_voxel
+                    face_shift = previous_span_shift
                     if entering:
                         face_entity, face_voxel = medium_entity, medium_voxel
+                        face_shift = medium_span_shift
                     origin, direction, fresnel, reflected, mirror = self._refract_voxel_interface(
                         origin, direction, face_entity, face_voxel, previous_medium, medium,
-                        self._ior[0], previous_code, medium_code,
+                        self._ior[0], previous_code, medium_code, face_shift,
                     )
                     interfaces += 1
                     previous_steps += 1.
@@ -1162,9 +1185,11 @@ class SparseSmokeScene(_OrbitScene):
                     transmittance *= 1. - fresnel
                     previous_medium, previous_code = medium, medium_code
                     previous_entity, previous_voxel = medium_entity, medium_voxel
+                    previous_span_shift = medium_span_shift
                     continue
                 previous_medium = medium
                 previous_entity, previous_voxel = medium_entity, medium_voxel
+                previous_span_shift = medium_span_shift
                 if ti.static(self._use_interface_normals):
                     previous_code = medium_code
 
@@ -1197,13 +1222,13 @@ class SparseSmokeScene(_OrbitScene):
                 if next_sample >= 1e30:
                     break
                 advance = next_sample
-                if has_brick:
-                    advance = ti.min(advance, self._step)
                 if density != 0:
+                    if ti.static(self._max_steps > 0):
+                        advance = ti.min(advance, (self._max_steps - previous_steps) * self._step)
                     # Preserve the full-step coefficient while making partial spans additive.
                     full_transmittance = ti.max(0., 1. - density * self._step)
                     span_transmittance = full_transmittance
-                    if advance < self._step:
+                    if advance != self._step:
                         span_transmittance = ti.pow(full_transmittance, advance / self._step)
                     color += (transmittance * (1. - span_transmittance) * full_transmittance
                               * lit_color / density)

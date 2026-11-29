@@ -40,10 +40,41 @@ class SparseSmokeTest(unittest.TestCase):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "slab.vxb"
             save_vxb(path, world, frames=({**floor, (1, 0, 1): 2},))
-            for scene in SparseSmokeScene.iter_vxb_frames(path, lighting=False):
+            lighting = dict(caustics=False, directional_light=((0., 0., 1.), (0., 0., 0.)), ambient_light=(1., 1., 1.))
+            for scene in SparseSmokeScene.iter_vxb_frames(path, **lighting):
                 scene._target[None] = (0., 0., 0.)
+                scene.update_light()
                 sample(scene)
                 np.testing.assert_allclose(output.to_numpy(), expected, atol=2e-6)
+
+    def test_uniform_glass_span_matches_voxel_steps_before_mixed_receiver(self):
+        ti.init(arch=ti.cpu)
+        self.addCleanup(ti.reset)
+        fields = (MaterialField("density", "f32"), MaterialField("ior", "f32"))
+        materials = ((0., 1.), (.15, 1.), (.001, 1.5), (.001, 1.5))
+        receiver = {(0, 0, 0): (0,) * 384 + (1,) * 64 + (0,) * 64}
+        glass_coord = (0, 0, 1)
+        world = VxbScene(fields, materials, (8,), {**receiver, glass_coord: 2})
+        mixed_glass = {**receiver, glass_coord: (3,) + (2,) * 511}
+        output = ti.Vector.field(3, dtype=ti.f32, shape=3)
+
+        @ti.kernel
+        def sample(scene: ti.template()):
+            for i in output:
+                eye = ti.Vector([2.5, 3.5, 20.])
+                ray = ti.Vector([.08 * i, 0., -1.]).normalized()
+                output[i] = scene.ray_tracing(eye / scene._volume_scale(), ray)
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "receiver.vxb"
+            save_vxb(path, world, frames=(mixed_glass,))
+            results = []
+            for scene in SparseSmokeScene.iter_vxb_frames(path, lighting=False, step_length=.52):
+                scene._target[None] = (0., 0., 0.)
+                sample(scene)
+                results.append(output.to_numpy())
+        self.assertTrue(np.all(results[0] > .2))
+        np.testing.assert_allclose(*results, atol=1e-5)
 
     def test_caustic_photon_crosses_both_faces_of_glass_slab(self):
         ti.init(arch=ti.cpu)
