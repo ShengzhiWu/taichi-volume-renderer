@@ -135,7 +135,7 @@ window = DisplayWindow.from_file("path/to/world.vxb")
 window.show()
 ```
 
-The VXB renderer follows the brick hierarchy declared in the file. Uniform bricks retain their original size. Mixed bricks cache outgoing radiance per voxel. Uniform bricks share one cached value, with direct lighting sampled at the center and caustic energy averaged over the brick. Straight rays and gradient refraction preserve the sample positions during a jump. Interface refraction resumes sampling just beyond the empty cell boundary on a jump longer than one regular step.
+The VXB renderer follows the brick hierarchy declared in the file. Uniform bricks retain their original size. Mixed bricks cache outgoing radiance per voxel. Uniform bricks share one cached value, with direct lighting sampled at the center and caustic energy averaged over the brick. Straight rays and gradient refraction preserve the sample positions during a jump. Interface refraction skips empty cells and integrates occupied voxels over the distance the ray travels inside each voxel.
 
 | Sparse storage mode | Behavior |
 | --- | --- |

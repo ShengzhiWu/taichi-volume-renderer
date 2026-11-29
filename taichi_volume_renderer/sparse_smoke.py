@@ -728,7 +728,7 @@ class SparseSmokeScene(_OrbitScene):
 
     @ti.func
     def _lookup(self, origin, direction, t, end, entity, exact_voxel: ti.template() = False,
-                forward_voxel: ti.template() = False):
+                forward_voxel: ti.template() = False, voxel_span: ti.template() = False):
         rotation = self._rotations[entity]
         position = self._positions[entity]
         local_direction = rotation.transpose() @ direction
@@ -783,6 +783,9 @@ class SparseSmokeScene(_OrbitScene):
             next_sample = end
             if entry < exit:
                 next_sample = entry
+        if ti.static(voxel_span):
+            if brick >= 0:
+                next_sample = t + _distance_to_cell_exit(p, local_direction, voxel, 1)
         return next_sample, brick, index, voxel
 
     @ti.func
@@ -1082,7 +1085,7 @@ class SparseSmokeScene(_OrbitScene):
         if ti.static(self._interface):
             if entry >= end:
                 end = -1.
-            origin += direction * (entry + INTERFACE_ENTRY_OFFSET)
+            origin += direction * entry
             index = 0.
             previous_medium = self._ior[0]
         while entry <= end and transmittance >= self._stop_threshold:
@@ -1091,9 +1094,11 @@ class SparseSmokeScene(_OrbitScene):
                     break
             t = index * self._step
             if ti.static(self._interface):
-                if (origin < lower).any() or (origin >= upper).any():
+                # Probe ahead to choose the next cell, but integrate from the boundary itself.
+                t = ti.min(INTERFACE_ENTRY_OFFSET, .25 * self._step)
+                probe = origin + direction * t
+                if (probe < lower).any() or (probe >= upper).any():
                     break
-                previous_steps += 1.
             else:
                 if t > end:
                     break
@@ -1107,7 +1112,9 @@ class SparseSmokeScene(_OrbitScene):
             if ti.static(self._refractive):
                 medium = self._ior[0]
             for entity in range(self.entity_count):
-                next_entity_sample, brick, voxel, coordinates = self._lookup(origin, direction, t, 1e30, entity)
+                next_entity_sample, brick, voxel, coordinates = self._lookup(
+                    origin, direction, t, 1e30, entity, voxel_span=self._interface,
+                )
                 next_sample = ti.min(next_sample, next_entity_sample)
                 if brick >= 0:
                     material = self._sample_voxel(brick, voxel, True)
@@ -1143,6 +1150,7 @@ class SparseSmokeScene(_OrbitScene):
                         self._ior[0], previous_code, medium_code,
                     )
                     interfaces += 1
+                    previous_steps += 1.
                     if reflected:
                         continue
                     reflection = self._background[None]
@@ -1162,11 +1170,12 @@ class SparseSmokeScene(_OrbitScene):
 
             if next_sample > end and ti.static(not self._refractive):
                 break
-            if density != 0:
-                color, transmittance = composite_sample(
-                    color, transmittance, lit_color / density, ti.Vector([1.0, 1.0, 1.0]),
-                    density * self._step,
-                )
+            if ti.static(not self._interface):
+                if density != 0:
+                    color, transmittance = composite_sample(
+                        color, transmittance, lit_color / density, ti.Vector([1.0, 1.0, 1.0]),
+                        density * self._step,
+                    )
             if ti.static(self._refractive and not self._interface):
                 # Only skip space empty for the whole centered-difference stencil.
                 gradient, next_optical_sample = self._ior_gradient(origin, direction, t)
@@ -1185,11 +1194,21 @@ class SparseSmokeScene(_OrbitScene):
                     index = 1.
                     continue
             if ti.static(self._interface):
-                advance = self._step
-                if not has_brick:
-                    # Land just past the empty cell boundary before resuming regular steps.
-                    advance = ti.max(advance, next_sample + .003)
-                    previous_steps += ti.floor(advance / self._step) - 1.
+                if next_sample >= 1e30:
+                    break
+                advance = next_sample
+                if has_brick:
+                    advance = ti.min(advance, self._step)
+                if density != 0:
+                    # Preserve the full-step coefficient while making partial spans additive.
+                    full_transmittance = ti.max(0., 1. - density * self._step)
+                    span_transmittance = full_transmittance
+                    if advance < self._step:
+                        span_transmittance = ti.pow(full_transmittance, advance / self._step)
+                    color += (transmittance * (1. - span_transmittance) * full_transmittance
+                              * lit_color / density)
+                    transmittance *= span_transmittance
+                previous_steps += advance / self._step
                 origin += direction * advance
             else:
                 if next_sample > end:

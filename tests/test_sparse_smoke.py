@@ -18,6 +18,33 @@ from taichi_volume_renderer.vxb_scene import load_vxb_volume
 
 
 class SparseSmokeTest(unittest.TestCase):
+    def test_interface_volume_spans_depend_on_path_length_not_empty_bricks(self):
+        ti.init(arch=ti.cpu)
+        self.addCleanup(ti.reset)
+        fields = (MaterialField("density", "f32"), MaterialField("ior", "f32"))
+        materials = ((0., 1.), (.15, 1.), (.001, 1.5))
+        floor = {(0, 0, -1): 1}
+        world = VxbScene(fields, materials, (8,), floor)
+        output = ti.Vector.field(3, dtype=ti.f32, shape=3)
+
+        @ti.kernel
+        def sample(scene: ti.template()):
+            for i in output:
+                eye = ti.Vector([2.5, 3.5, 12.])
+                ray = ti.Vector([.12 * i, 0., -1.]).normalized()
+                output[i] = scene.ray_tracing(eye / scene._volume_scale(), ray)
+
+        slopes = np.arange(3) * .12
+        transmittance = .85 ** (8. * np.sqrt(1. + slopes**2))
+        expected = np.repeat((.85 * (1. - transmittance) + .2 * transmittance)[:, None], 3, axis=1)
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "slab.vxb"
+            save_vxb(path, world, frames=({**floor, (1, 0, 1): 2},))
+            for scene in SparseSmokeScene.iter_vxb_frames(path, lighting=False):
+                scene._target[None] = (0., 0., 0.)
+                sample(scene)
+                np.testing.assert_allclose(output.to_numpy(), expected, atol=2e-6)
+
     def test_caustic_photon_crosses_both_faces_of_glass_slab(self):
         ti.init(arch=ti.cpu)
         self.addCleanup(ti.reset)
