@@ -790,8 +790,8 @@ class SparseSmokeScene(_OrbitScene):
             next_sample = end
             if entry < exit:
                 next_sample = entry
+        span_shift = 0
         if ti.static(interface_step):
-            span_shift = 0
             if brick >= 0:
                 if ti.static(self._native_hierarchy and self.entity_count == 1):
                     first_uniform = self._regular_brick_count
@@ -802,9 +802,7 @@ class SparseSmokeScene(_OrbitScene):
                 next_sample = self._step
                 if span_shift != 0:
                     next_sample = t + _distance_to_cell_exit(p, local_direction, voxel >> span_shift, 1 << span_shift)
-            return next_sample, brick, index, voxel, span_shift
-        else:
-            return next_sample, brick, index, voxel
+        return next_sample, brick, index, voxel, span_shift
 
     @ti.func
     def _advance(self, t, next_sample, step):
@@ -823,7 +821,7 @@ class SparseSmokeScene(_OrbitScene):
         while t <= end and not blocked:
             next_sample = 1e30
             for entity in range(self.entity_count):
-                next_entity, brick, index, voxel = self._lookup(origin, direction, t, 1e30, entity, True)
+                next_entity, brick, index, voxel, _ = self._lookup(origin, direction, t, 1e30, entity, True)
                 if brick >= 0:
                     if self._ior[self._block_code(brick, index)] != self._ior[0]:
                         blocked = True
@@ -860,7 +858,7 @@ class SparseSmokeScene(_OrbitScene):
                 break
             density, next_sample = 0.0, 1e30
             for entity in range(self.entity_count):
-                next_entity_sample, brick, voxel, _ = self._lookup(
+                next_entity_sample, brick, voxel, _, _ = self._lookup(
                     origin, direction, sample_t, 1e30, entity, forward_voxel=True,
                 )
                 next_sample = ti.min(next_sample, next_entity_sample)
@@ -886,7 +884,7 @@ class SparseSmokeScene(_OrbitScene):
         ambient_ior = self._ior[0]
         index, next_sample = ambient_ior, 1e30
         for entity in range(self.entity_count):
-            next_entity, brick, voxel, _ = self._lookup(origin, direction, t, 1e30, entity, exact_voxel)
+            next_entity, brick, voxel, _, _ = self._lookup(origin, direction, t, 1e30, entity, exact_voxel)
             next_sample = ti.min(next_sample,next_entity)
             if index == ambient_ior and brick >= 0:
                 index = self._ior[self._block_code(brick,voxel)]
@@ -920,15 +918,14 @@ class SparseSmokeScene(_OrbitScene):
         distance = -1e30 if entering else 1e30
         axis = 0
         cell_lower = (voxel >> cell_shift) << cell_shift
-        cell_width = 1 << cell_shift
+        planes = cell_lower + ti.cast((ray < 0.) == entering, ti.i32) * (1 << cell_shift)
         for i in ti.static(range(3)):
             if ray[i] != 0.:
-                plane = cell_lower[i] + int((ray[i] < 0.) == entering) * cell_width
-                candidate = (plane - local[i]) / ray[i]
+                candidate = (planes[i] - local[i]) / ray[i]
                 if (entering and candidate > distance) or (not entering and candidate < distance):
                     distance, axis = candidate, i
         face = local + ray * distance
-        face[axis] = cell_lower[axis] + int((ray[axis] < 0.) == entering) * cell_width
+        face[axis] = planes[axis]
         forward = ti.Vector.zero(ti.f32, 3)
         forward[axis] = 1. if ray[axis] > 0. else -1.
         return face, axis, rotation @ forward
@@ -1131,14 +1128,9 @@ class SparseSmokeScene(_OrbitScene):
             if ti.static(self._refractive):
                 medium = self._ior[0]
             for entity in range(self.entity_count):
-                next_entity_sample, brick, voxel = 1e30, -1, 0
-                coordinates, span_shift = ti.Vector.zero(ti.i32, 3), 0
-                if ti.static(self._interface):
-                    next_entity_sample, brick, voxel, coordinates, span_shift = self._lookup(
-                        origin, direction, t, 1e30, entity, interface_step=True,
-                    )
-                else:
-                    next_entity_sample, brick, voxel, coordinates = self._lookup(origin, direction, t, 1e30, entity)
+                next_entity_sample, brick, voxel, coordinates, span_shift = self._lookup(
+                    origin, direction, t, 1e30, entity, interface_step=self._interface,
+                )
                 next_sample = ti.min(next_sample, next_entity_sample)
                 if brick >= 0:
                     material = self._sample_voxel(brick, voxel, True)

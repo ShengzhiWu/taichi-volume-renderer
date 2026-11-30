@@ -279,8 +279,8 @@ class SparseSmokeTest(unittest.TestCase):
         def sample():
             for ray in range(4):
                 x = ti.Vector([-63.5, -40.5, -39.5, -31.5])[ray]
-                advance, row, index, _ = scene._lookup(ti.Vector([x, 7.5, 7.5]),
-                                                      ti.Vector([1., 0., 0.]), 0., 1e30, 0)
+                advance, row, index, _, _ = scene._lookup(ti.Vector([x, 7.5, 7.5]),
+                                                         ti.Vector([1., 0., 0.]), 0., 1e30, 0)
                 output[ray] = ti.Vector([advance, ti.cast(row, ti.f32), ti.cast(index, ti.f32)])
 
         sample()

@@ -27,7 +27,7 @@ def _find_refraction(scene: ti.template(), origins: ti.types.ndarray(dtype=ti.ma
             for step in range(REFRACTIVE_MAX_STEPS):
                 if not ((pos >= lower).all() and (pos < upper).all()):
                     break
-                distance, brick, voxel, _ = scene._lookup(pos, direction, 0., 1e30, 0, exact_voxel=True)
+                distance, brick, voxel, _, _ = scene._lookup(pos, direction, 0., 1e30, 0, exact_voxel=True)
                 if brick >= 0:
                     code = scene._block_code(brick, voxel)
                     if scene._ior[code] != scene._ior[0]:
@@ -71,7 +71,7 @@ def _trace(scene: ti.template(), origins: ti.types.ndarray(dtype=ti.math.vec3, n
             for _ in range(steps):
                 if not ((pos >= lower).all() and (pos < upper).all()):
                     break
-                distance, brick, voxel, coordinates = scene._lookup(pos, ray, 0., 1e30, 0, exact_voxel=True)
+                distance, brick, voxel, coordinates, _ = scene._lookup(pos, ray, 0., 1e30, 0, exact_voxel=True)
                 code = 0
                 if brick >= 0:
                     code = scene._block_code(brick, voxel)
