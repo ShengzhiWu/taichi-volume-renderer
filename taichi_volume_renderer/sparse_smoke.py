@@ -732,7 +732,7 @@ class SparseSmokeScene(_OrbitScene):
 
     @ti.func
     def _lookup(self, origin, direction, t, end, entity, exact_voxel: ti.template() = False,
-                forward_voxel: ti.template() = False, voxel_span: ti.template() = False):
+                forward_voxel: ti.template() = False, interface_step: ti.template() = False):
         rotation = self._rotations[entity]
         position = self._positions[entity]
         local_direction = rotation.transpose() @ direction
@@ -790,7 +790,7 @@ class SparseSmokeScene(_OrbitScene):
             next_sample = end
             if entry < exit:
                 next_sample = entry
-        if ti.static(voxel_span):
+        if ti.static(interface_step):
             span_shift = 0
             if brick >= 0:
                 if ti.static(self._native_hierarchy and self.entity_count == 1):
@@ -799,7 +799,9 @@ class SparseSmokeScene(_OrbitScene):
                         first_uniform = self._uniform_leaf_start[None]
                     if brick >= first_uniform:
                         span_shift = leaf_shift
-                next_sample = t + _distance_to_cell_exit(p, local_direction, voxel >> span_shift, 1 << span_shift)
+                next_sample = self._step
+                if span_shift != 0:
+                    next_sample = t + _distance_to_cell_exit(p, local_direction, voxel >> span_shift, 1 << span_shift)
             return next_sample, brick, index, voxel, span_shift
         else:
             return next_sample, brick, index, voxel
@@ -1112,7 +1114,7 @@ class SparseSmokeScene(_OrbitScene):
                     break
             t = index * self._step
             if ti.static(self._interface):
-                # Probe ahead to choose the next cell, but integrate from the boundary itself.
+                # Probe just ahead of a boundary to select the next sample.
                 t = ti.min(INTERFACE_ENTRY_OFFSET, .25 * self._step)
                 probe = origin + direction * t
                 if (probe < lower).any() or (probe >= upper).any():
@@ -1133,7 +1135,7 @@ class SparseSmokeScene(_OrbitScene):
                 coordinates, span_shift = ti.Vector.zero(ti.i32, 3), 0
                 if ti.static(self._interface):
                     next_entity_sample, brick, voxel, coordinates, span_shift = self._lookup(
-                        origin, direction, t, 1e30, entity, voxel_span=True,
+                        origin, direction, t, 1e30, entity, interface_step=True,
                     )
                 else:
                     next_entity_sample, brick, voxel, coordinates = self._lookup(origin, direction, t, 1e30, entity)

@@ -135,7 +135,7 @@ window = DisplayWindow.from_file("path/to/world.vxb")
 window.show()
 ```
 
-The VXB renderer follows the brick hierarchy declared in the file. Uniform bricks retain their original size. Mixed bricks cache outgoing radiance per voxel. Uniform bricks share one cached value, with direct lighting sampled at the center and caustic energy averaged over the brick. Straight rays and gradient refraction preserve the sample positions during a jump. In interface mode, camera rays can cross an empty cell or a uniform leaf in a single span, up to its boundary. In mixed bricks, integration resumes at voxel scale, with each span clipped to the next voxel boundary.
+The VXB renderer follows the brick hierarchy declared in the file. Uniform bricks retain their original size. Mixed bricks cache outgoing radiance per voxel. Uniform bricks share one cached value, with direct lighting sampled at the center and caustic energy averaged over the brick. Straight rays and gradient refraction preserve the sample positions during a jump. In interface mode, camera rays can cross an empty cell or a uniform leaf in a single span, up to its boundary. In mixed bricks they sample at a fixed step.
 
 | Sparse storage mode | Behavior |
 | --- | --- |
@@ -276,7 +276,7 @@ The window backend affects how quickly the app responds to keyboard and mouse in
 
 The sparse command-line viewer defaults to Vulkan and GGUI. Use `--no-ggui` to select the standard window, which is Tk on Windows. Choosing a non-Vulkan compute backend also selects the standard window. In Python, use the `ggui` argument to `DisplayWindow.show()` to select the window backend.
 
-Set `gamma` in Python or use `--gamma` on the sparse command line to adjust material colors. For half-voxel camera steps, set `ray_tracing_step_size_factor=0.5` for dense scenes or `step_length=0.5` for sparse fixed-step marching in Python. The sparse command-line equivalent is `--step 0.5`. Sparse interface refraction advances to cell boundaries and uses this value as the reference length for opacity and the ray step limit.
+Set `gamma` in Python or use `--gamma` on the sparse command line to adjust material colors. For half-voxel camera steps, set `ray_tracing_step_size_factor=0.5` for dense scenes or `step_length=0.5` for sparse fixed-step marching in Python. The sparse command-line equivalent is `--step 0.5`. Sparse interface refraction also uses this step as the reference length for opacity across uniform bricks.
 
 Select a [refraction mode](#refraction) with `refraction_mode="gradient"` or `refraction_mode="interface"` in Python. The sparse command line accepts `--refraction-mode gradient` or `--refraction-mode interface`. See [Lighting](#lighting) for light controls.
 
