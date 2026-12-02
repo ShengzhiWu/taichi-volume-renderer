@@ -163,9 +163,25 @@ You can use **taichi_volume_renderer.canvas** to draw in 3D space. This module o
 
 Note that these drawing methods fundamentally differ from traditional 3D mesh creation in conventional modeling software—here, objects are rendered as bitmaps in a 3D voxel array. This relationship is analogous to how SVG vector graphics differ from BMP raster images in 2D. Such an approach unlocks possibilities for entirely new 3D design workflows.
 
-See `examples/canvas.py`.
+See `examples/canvas.py` for drawing on dense fields.
 
 ![canvas](images/canvas.jpg)
+
+Create a `SparseCanvas` without setting a resolution. Coordinates and sizes are in voxel units, and the canvas allocates bricks wherever you paint.
+
+Each `MaterialField` defines a material table column by name and type. Here, `density` is a 32-bit float (`f32`). The `material` argument selects a row by zero-based index. Row 0 is air and can be used to erase.
+
+```python
+from taichi_volume_renderer.canvas import SparseCanvas
+from taichi_volume_renderer.vxb import MaterialField
+
+canvas = SparseCanvas((MaterialField("density", "f32"),), ((0.0,), (1.0,), (0.1,)))
+canvas.fill_box((-16, -16, -8), (32, 32, 8), material=1)
+frames = canvas.sphere_frames([(0, 0, 4, 3), (2, 0, 4, 3)], [1, 2],
+                              material=2, frame_count=2)
+```
+
+`sphere_frames` takes XYZ-radius stamps and one-based frame numbers. It returns an iterator of read-only snapshots, painting each voxel on its first hit. The canvas itself keeps its original contents. For custom shapes, `paint_frames` accepts a ZYX array of first-hit frame numbers and an XYZ origin.
 
 ### Lighting
 

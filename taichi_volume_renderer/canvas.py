@@ -1,6 +1,10 @@
+from itertools import product
+from numbers import Integral
+
 import numpy as np
 import taichi as ti
 from .math import compute_covariance_inv, rotation_matrix_to_quaternion, rotation_quaternion_to_matrix, quaternion_multiply
+from .vxb import VxbScene
 
 def construct_frame(x, y=None):
     x /= np.linalg.norm(x)
@@ -607,6 +611,172 @@ def gaussian_splatting(  # Render Gaussian splatting data (Tested with data expo
         scales,
         colors,
         opacities)
+
+
+class SparseCanvas:
+    """Paint indexed materials in world voxel coordinates. Index zero is air."""
+
+    def __init__(self, fields, materials):
+        self._fields = tuple(fields)
+        self._materials = tuple(map(tuple, materials))
+        if not self._fields or not self._materials or any(len(row) != len(self._fields) for row in self._materials):
+            raise ValueError("Expected a material schema and matching rows, including air")
+        self._roots = {}
+
+    def _check_material(self, material):
+        if not isinstance(material, Integral) or isinstance(material, bool) or not 0 <= material < len(self._materials):
+            raise ValueError("Material index is outside the palette")
+
+    @staticmethod
+    def _leaf_slot(x, y, z):
+        return (x // 4, y // 4, z // 4), x % 4 + 4 * (y % 4 + 4 * (z % 4))
+
+    def _encode(self, voxels):
+        if not voxels.any():
+            return None
+        if (voxels == voxels.flat[0]).all():
+            # VXB requires distinct indices to store a fully painted brick densely.
+            voxels.flat[0] += len(self._materials) - 1
+        return tuple(voxels.ravel().tolist())
+
+    def _leaf_values(self, root, slot):
+        values = self._roots.get(root, {}).get(slot)
+        if values is None:
+            return np.zeros((8, 8, 8), dtype=np.int64)
+        voxels = np.array(values, dtype=np.int64).reshape((8, 8, 8))
+        if voxels.flat[0] >= len(self._materials):
+            voxels.flat[0] -= len(self._materials) - 1
+        return voxels
+
+    @staticmethod
+    def _update(roots, updates):
+        changed = {}
+        for root, slot, values in updates:
+            if root not in changed:
+                changed[root] = roots.get(root, {}).copy()
+            if values is None:
+                changed[root].pop(slot, None)
+            else:
+                changed[root][slot] = values
+        if not changed:
+            return roots
+        result = roots | changed
+        for root, children in changed.items():
+            if not children:
+                del result[root]
+        return result
+
+    def fill_box(self, start, size, *, material):
+        """Paint a box over voxel centers in [start, start + size)."""
+        self._check_material(material)
+        start, size = np.asarray(start, dtype=float), np.asarray(size, dtype=float)
+        if start.shape != (3,) or size.shape != (3,) or not np.isfinite([start, size]).all() or np.any(size <= 0):
+            raise ValueError("Expected finite XYZ coordinates and positive box dimensions")
+        low, high = (np.ceil(point - .5).astype(int) for point in (start, start + size))
+        if np.any(high <= low):
+            return
+        full = self._encode(np.full(512, material, dtype=np.int64))
+        updates = []
+        aligned = not np.any(low % 8) and not np.any(high % 8)
+        for coord in product(*(range(a // 8, (b + 7) // 8) for a, b in zip(low, high))):
+            root, slot = self._leaf_slot(*coord)
+            values = full
+            if not aligned:
+                origin = np.array(coord) * 8
+                start, stop = np.maximum(low - origin, 0), np.minimum(high - origin, 8)
+                voxels = self._leaf_values(root, slot)
+                voxels[tuple(slice(a, b) for a, b in zip(start[::-1], stop[::-1]))] = material
+                values = self._encode(voxels)
+            updates.append((root, slot, values))
+        self._roots = self._update(self._roots, updates)
+
+    def to_vxb_scene(self, *, camera=None):
+        """Capture the base canvas. Treat the snapshot as read-only."""
+        materials = self._materials
+        return VxbScene(self._fields, materials + materials[1:], (32, 8), self._roots, camera)
+
+    def sphere_frames(self, stamps, frames, *, material, frame_count, min_z=None, fit_from=None):
+        """Return frames for XYZ-radius stamps, using the first hit at each voxel.
+
+        min_z clips drawing below a voxel layer. fit_from spreads first hits
+        from that frame onward to fill the remaining animation duration.
+        """
+        stamps = np.asarray(stamps, dtype=float)
+        frames = np.asarray(frames)
+        if not isinstance(frame_count, Integral) or frame_count < 1:
+            raise ValueError("Expected a positive integer frame count")
+        if fit_from is not None and (not isinstance(fit_from, Integral) or not 1 <= fit_from <= frame_count):
+            raise ValueError("fit_from must be a frame number")
+        if (stamps.ndim != 2 or stamps.shape[1] != 4 or not np.isfinite(stamps).all()
+                or np.any(stamps[:, 3] <= 0) or frames.shape != (len(stamps),) or frames.dtype.kind not in "iu"
+                or np.any((frames < 1) | (frames > frame_count))):
+            raise ValueError("Expected XYZ-radius stamps and one integer frame number per stamp")
+        if min_z is not None and not isinstance(min_z, Integral):
+            raise ValueError("min_z must be an integer voxel coordinate")
+        centers, radii = stamps[:, :3], stamps[:, 3:]
+        if not len(stamps):
+            return self.paint_frames((0, 0, 0), np.empty((0, 0, 0), dtype=int),
+                                     material=material, frame_count=frame_count)
+        lower = np.floor(np.min(centers - radii, axis=0) / 8).astype(int) * 8
+        upper = np.ceil(np.max(centers + radii, axis=0) / 8).astype(int) * 8
+        if min_z is not None:
+            lower[2] = min(max(lower[2], min_z), upper[2])
+        dtype = np.promote_types(np.uint16, np.min_scalar_type(int(frame_count) + 1))
+        arrival = np.full(tuple((upper - lower)[::-1]), frame_count + 1, dtype=dtype)
+        for stamp, frame in zip(stamps, frames):
+            center, radius = stamp[:3], stamp[3]
+            start = np.maximum(lower, np.floor(center - radius).astype(int))
+            stop = np.ceil(center + radius).astype(int)
+            if stop[2] <= start[2]:
+                continue
+            x, y, z = np.ogrid[start[0]:stop[0], start[1]:stop[1], start[2]:stop[2]]
+            swept = ((x + .5 - center[0])**2 + (y + .5 - center[1])**2 + (z + .5 - center[2])**2) <= radius**2
+            view = arrival[tuple(slice(a, b) for a, b in zip((start - lower)[::-1], (stop - lower)[::-1]))]
+            view[swept.T & (view > frame)] = frame
+        if fit_from is not None:
+            painted = (arrival >= fit_from) & (arrival <= frame_count)
+            times = arrival[painted]
+            if times.size and (times.min() != fit_from or times.max() != frame_count):
+                first, last = int(times.min()), int(times.max())
+                arrival[painted] = (fit_from + np.rint((times - first) / (last - first) * (frame_count - fit_from))
+                                    if first < last else frame_count)
+        return self.paint_frames(lower, arrival, material=material, frame_count=frame_count)
+
+    def paint_frames(self, origin, first_frames, *, material, frame_count):
+        """Return frame mappings over the base canvas from a ZYX array of first-hit frames.
+
+        Frame numbers start at 1. Values above frame_count leave a voxel untouched.
+        Iterate and treat the returned mappings as read-only. The canvas remains
+        at its base state after the animation.
+        """
+        self._check_material(material)
+        if not isinstance(frame_count, Integral) or frame_count < 1:
+            raise ValueError("Expected a positive integer frame count")
+        arrival, origin = np.asarray(first_frames), np.asarray(origin)
+        if (arrival.ndim != 3 or arrival.dtype.kind not in "iu" or np.any(arrival < 1)
+                or origin.shape != (3,) or origin.dtype.kind not in "iu"):
+            raise ValueError("Expected a ZYX frame array and an integer XYZ origin")
+        before = origin[::-1] % 8
+        after = -(before + arrival.shape) % 8
+        if before.any() or after.any():
+            dtype = np.promote_types(arrival.dtype, np.min_scalar_type(int(frame_count) + 1))
+            arrival = np.pad(arrival.astype(dtype, copy=False), tuple(zip(before, after)),
+                             constant_values=frame_count + 1)
+        lower = origin // 8
+        roots = self._roots
+        changes = [[] for _ in range(frame_count + 1)]
+        for z, y, x in product(*(range(0, size, 8) for size in arrival.shape)):
+            block = arrival[z:z + 8, y:y + 8, x:x + 8].ravel()
+            root, slot = self._leaf_slot(*(lower + (x // 8, y // 8, z // 8)))
+            previous = roots.get(root, {}).get(slot)
+            base = self._leaf_values(root, slot).ravel() if previous is not None else 0
+            for frame in np.unique(block):
+                if frame <= frame_count:
+                    values = self._encode(np.where(block <= frame, material, base))
+                    changes[frame].append((root, slot, values))
+        for updates in changes[1:]:
+            roots = self._update(roots, updates)
+            yield roots
 
 
 @ti.data_oriented

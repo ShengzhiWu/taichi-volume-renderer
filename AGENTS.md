@@ -8,6 +8,7 @@
 - When the user asks to add a feature, parameter, keyboard shortcut, or anything else, first check the repository for an identical or similar implementation. If one exists, tell the user where to find it, how to use it, and how it differs from the request. Avoid adding duplicates.
 - Skip smoke tests by default.
 - Use placeholder paths in all command examples in the repository. Omit actual filenames of local test scenes.
+- Keep Markdown prose on one source line per paragraph. Insert line breaks only when they carry meaning, and let the Markdown renderer handle visual wrapping.
 - Create Git branches or worktrees only when the user explicitly requests their creation.
 - Extend the canonical implementation through the existing code path. Always report any proposed parallel workflow, implementation, or fork to the user before building it. This applies to every task and component, including experiments, subclasses, and scripts inside or outside the repository. Explain what would run in parallel, why the existing path is insufficient, and the substantial reason for the change. Obtain the user's explicit approval before implementing it.
 - Explicitly report every change to a rendering algorithm, including work in experiments outside the repository. Before implementation, explain the current behavior, the proposed algorithmic change, why it is needed, and its expected impact on rendering. In the final report, state what changed and how it was verified.
