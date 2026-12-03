@@ -40,3 +40,13 @@ class HiddenMaterialsTest(unittest.TestCase):
         self.assertEqual(updated[depth_two], plain)
         self.assertEqual(updated[0], other)
         self.assertIs(merge_hidden_materials(scene, [plain, fleck]), scene)
+
+    def test_recoloring_hidden_voxels_keeps_a_visible_brick_dense(self):
+        fields = (MaterialField("density", "f32"),)
+        materials = ((0.,), (1.,), (.9,))
+        values = [1] * 512
+        values[4 + 8 * (4 + 8 * 4)] = 2
+        bricks = {(0, 0, 0): tuple(values)}
+        scene = VxbScene(fields, materials, (8,), bricks)
+        result = merge_hidden_materials(scene, [1, 2])
+        self.assertEqual(result.bricks[(0, 0, 0)], (1,) * 512)

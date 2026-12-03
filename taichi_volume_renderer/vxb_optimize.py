@@ -9,7 +9,7 @@ from time import perf_counter
 import numpy as np
 from scipy.ndimage import maximum_filter
 
-from .vxb import VxbScene, merge_uniform_children
+from .vxb import VxbScene
 
 
 def _child_origin(origin, slot, ratio, size):
@@ -33,7 +33,7 @@ def merge_hidden_materials(
     scene: VxbScene, target_materials, *, enabled=True, transmission_threshold=0.01,
     default_density=0.22,
 ) -> VxbScene:
-    """Unify hidden target voxels and merge the resulting uniform bricks.
+    """Unify hidden target voxels and collapse only fully hidden bricks.
 
     Supply palette indices for an indexed scene or material rows for a direct
     scene. Space outside the target materials admits full light, including at
@@ -151,49 +151,49 @@ def merge_hidden_materials(
         return scene
     winner = int(counts.argmax())
     representative = targets[winner - 1]
-    for coord in list(hidden):
-        mask = hidden[coord]
-        mask &= tiles[coord] != winner
-        if not mask.any():
-            del hidden[coord]
-    if not hidden:
+    changed_tiles = {coord for coord, mask in hidden.items() if (mask & (tiles[coord] != winner)).any()}
+    if not changed_tiles:
         return scene
 
     changed_bricks = {
-        size: {tuple(axis * tile_size // size for axis in coord) for coord in hidden}
+        size: {tuple(axis * tile_size // size for axis in coord) for coord in changed_tiles}
         for size in sizes if size > tile_size
     }
+    fully_hidden_tiles = {coord for coord, mask in hidden.items() if mask.all()}
 
     def replace_brick(brick, origin, level):
         size = sizes[level]
         if size > tile_size:
             if tuple(axis // size for axis in origin) not in changed_bricks[size]:
                 return brick
+            ranges = (range(axis // tile_size, (axis + size) // tile_size) for axis in origin)
+            if all(coord in fully_hidden_tiles for coord in product(*ranges)):
+                return representative
         else:
-            mask = hidden.get(tuple(axis // tile_size for axis in origin))
-            if mask is None:
+            coord = tuple(axis // tile_size for axis in origin)
+            if coord not in changed_tiles:
                 return brick
             region = tuple(slice(axis % tile_size, axis % tile_size + size) for axis in origin)
-            mask = mask[region]
-            if not mask.any():
-                return brick
+            mask = hidden[coord][region]
             if mask.all():
                 return representative
+            mask = mask & (tiles[coord][region] != winner)
+            if not mask.any():
+                return brick
         if not isinstance(brick, dict) and uniform(brick) and brick not in ids:
             return brick
         if level == len(sizes) - 1:
             values = [brick] * 512 if uniform(brick) else list(brick)
             for index in np.flatnonzero(mask):
                 values[index] = representative
-            first = values[0]
-            return first if all(value == first for value in values) else tuple(values)
+            return tuple(values)
         child_size = sizes[level + 1]
         ratio = size // child_size
         children = brick if isinstance(brick, dict) else dict.fromkeys(range(ratio**3), brick)
-        return merge_uniform_children({
+        return {
             slot: replace_brick(child, _child_origin(origin, slot, ratio, child_size), level + 1)
             for slot, child in children.items()
-        }, ratio)
+        }
 
     result = replace(scene, bricks={
         coord: replace_brick(brick, tuple(axis * sizes[0] for axis in reversed(coord)), 0)

@@ -9,7 +9,7 @@ class SparseCanvasTest(unittest.TestCase):
         table = MaterialTable([MaterialField("density", "f32")], [(0.,), (1.,), (.5,)])
         canvas = SparseCanvas(mode="indexed", material_table=table)
         canvas.fill_box((-8, 0, 0), (16, 8, 8), material=1)
-        self.assertEqual(canvas.bricks[(0, 0, 0)][0], 1)
+        self.assertEqual(canvas.bricks[(0, 0, 0)][0], (1,) * 512)
         initial = canvas.to_vxb_scene()
         canvas.fill_box((-1, 0, 0), (2, 1, 1), material=2)
         edited = canvas.to_vxb_scene()
@@ -19,13 +19,13 @@ class SparseCanvasTest(unittest.TestCase):
         canvas.fill_box((-8, 0, 0), (16, 8, 8), material=0)
         self.assertEqual(canvas.to_vxb_scene().bricks, {})
 
-    def test_direct_uniform_bricks_and_channel_values(self):
+    def test_direct_painting_keeps_same_material_bricks_dense(self):
         fields = [MaterialField("density", "f32"), MaterialField("tag", "i32"), MaterialField("mask", "bool")]
         canvas = SparseCanvas(mode="direct", fields=fields)
         canvas.fill_box((-8, 0, 0), (16, 8, 8), material=(.5, 7, True))
         initial = canvas.to_vxb_scene()
         self.assertIsNone(initial.materials)
-        self.assertEqual(initial.bricks[(0, 0, 0)][0], (.5, 7, True))
+        self.assertEqual(initial.bricks[(0, 0, 0)][0], ((.5, 7, True),) * 512)
         canvas.paint_values((-1, 0, 0), [[[(.25, 2, False), (0., 0, False)]]])
         painted = canvas.to_vxb_scene()
         self.assertEqual(painted.bricks[(-1, 0, 0)][3][7], (.25, 2, False))

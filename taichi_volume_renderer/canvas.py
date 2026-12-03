@@ -5,7 +5,7 @@ from numbers import Integral
 import numpy as np
 import taichi as ti
 from .math import compute_covariance_inv, rotation_matrix_to_quaternion, rotation_quaternion_to_matrix, quaternion_multiply
-from .materials import MaterialTable, collapse_material_rows, normalize_material_row, validate_material_fields
+from .materials import MaterialTable, normalize_material_row, validate_material_fields
 
 def construct_frame(x, y=None):
     x /= np.linalg.norm(x)
@@ -678,12 +678,10 @@ class SparseCanvas:
         return (x // 4, y // 4, z // 4), x % 4 + 4 * (y % 4 + 4 * (z % 4))
 
     def _encode(self, voxels):
+        if not voxels.any():
+            return None
         if self.mode == "direct":
-            brick = collapse_material_rows(tuple(map(tuple, voxels.reshape(-1, len(self.fields)).tolist())))
-            return None if brick == self._air else brick
-        first = int(voxels.flat[0])
-        if (voxels == first).all():
-            return first or None
+            return tuple(map(tuple, voxels.reshape(-1, len(self.fields)).tolist()))
         return tuple(voxels.ravel().tolist())
 
     def _leaf_values(self, root, slot):
@@ -742,7 +740,7 @@ class SparseCanvas:
     def _paint_box(self, low, high, value, block=None):
         if np.any(high <= low):
             return
-        full = value if (any(value) if isinstance(value, tuple) else value) else None
+        full = (value,) * 512 if (any(value) if isinstance(value, tuple) else value) else None
         updates = []
         aligned = block is None and not np.any(low % 8) and not np.any(high % 8)
         for coord in product(*(range(a // 8, (b + 7) // 8) for a, b in zip(low, high))):

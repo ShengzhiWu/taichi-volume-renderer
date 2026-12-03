@@ -3,7 +3,6 @@
 from collections import Counter
 from contextlib import contextmanager
 from dataclasses import replace
-from functools import lru_cache
 from itertools import chain, islice
 from numbers import Integral
 from operator import index
@@ -272,28 +271,11 @@ def export_canvas(canvas, *, camera=None, mode=None, max_materials=None):
     return next(_canvas_vxb_scenes((canvas,), camera, mode, max_materials))
 
 
-@lru_cache(maxsize=256)
-def _dense_index(index):
-    # Keep fully painted indexed bricks voxel-lit in the VXB renderer.
-    return (index,) * 512
-
-
 def _canvas_vxb_scenes(canvases, camera, mode, max_materials):
     def snapshots():
-        previous, encoded = {}, {}
         for canvas in canvases:
             rows = canvas.material_table.rows if canvas.material_table is not None else None
-            bricks = canvas.bricks
-            if rows is not None:
-                translated = {}
-                for root, leaves in bricks.items():
-                    translated[root] = (encoded[root] if previous.get(root) is leaves else {
-                        slot: _dense_index(leaf) if isinstance(leaf, Integral) else leaf
-                        for slot, leaf in leaves.items()
-                    })
-                previous, encoded = bricks, translated
-                bricks = encoded
-            yield VxbScene(canvas.fields, rows, canvas.brick_sizes, bricks, camera)
+            yield VxbScene(canvas.fields, rows, canvas.brick_sizes, canvas.bricks, camera)
 
     return convert_vxb_scenes(snapshots(), mode, max_materials)
 
@@ -305,17 +287,12 @@ def save_canvases(path, canvases, *, camera, fps, mode, max_materials):
 
 @contextmanager
 def canvas_vxb_writer(path, canvas, camera, fps):
-    rows = canvas.material_table.rows if canvas.material_table is not None else ()
     air = canvas._air
     with _vxb_writer(path, export_canvas(canvas, camera=camera), fps) as write_frame:
         def write_changes(changes):
             replacements = {}
             for (root, slot), value in changes.items():
-                if value is None:
-                    value = air
-                elif rows and isinstance(value, Integral):
-                    value = _dense_index(value)
-                replacements.setdefault(root, {})[slot] = value
+                replacements.setdefault(root, {})[slot] = air if value is None else value
             write_frame(replacements, replacements=True)
 
         yield write_changes

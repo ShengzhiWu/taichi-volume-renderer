@@ -105,7 +105,7 @@ class CanvasAnimationTest(unittest.TestCase):
                 self.assertEqual(stream.mode, "direct")
                 stream.new_frame().paint_values((7, 0, 0), [[[(0.,), (.75,)]]])
             initial, edited = list(stream)
-            self.assertEqual(initial.to_vxb_scene().bricks[(0, 0, 0)][0], (.5,))
+            self.assertEqual(initial.to_vxb_scene().bricks[(0, 0, 0)][0], ((.5,),) * 512)
             self.assertEqual(edited.to_vxb_scene().bricks[(0, 0, 0)][0][7], (0.,))
             self.assertEqual(edited.to_vxb_scene().bricks[(0, 0, 0)][1][0], (.75,))
             computed = ComputedAnimation(canvas)

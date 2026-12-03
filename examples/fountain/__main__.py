@@ -10,7 +10,7 @@ from threadpoolctl import threadpool_limits
 from taichi_volume_renderer.cxw import packed_color_materials
 from taichi_volume_renderer.materials import MaterialField, cluster_materials
 from taichi_volume_renderer.math import rotation_matrix_to_quaternion, rotation_quaternion_to_matrix
-from taichi_volume_renderer.vxb import CameraPose, VxbScene, merge_uniform_children, save_vxb
+from taichi_volume_renderer.vxb import CameraPose, VxbScene, save_vxb
 from taichi_volume_renderer.vxb_optimize import merge_hidden_materials
 
 from .water_particles import DRAIN_OFFSET, simulate_water
@@ -154,14 +154,9 @@ def generate(path, *, resolution=DEFAULT_RESOLUTION, merge_hidden=True):
             assign_surface_normals(values, grid,
                                    int(bx) * 16 + x, int(by) * 16 + z, int(bz) * 16 + y)
             np.add.at(normal_weights, values[values >= first_normal], 1)
-            if np.all(values == values[0]):
-                brick = int(values[0])
-            else:
-                brick = tuple(values.reshape(8, 8, 8).transpose(1, 0, 2).ravel().tolist())
+            brick = tuple(values.reshape(8, 8, 8).transpose(1, 0, 2).ravel().tolist())
             groups.setdefault(outer, {})[inner] = brick
-        roots[(int(bx), int(bz), int(by))] = merge_uniform_children(
-            {slot: merge_uniform_children(children, 4) for slot, children in groups.items()}, 4,
-        )
+        roots[(int(bx), int(bz), int(by))] = groups
     if len(normal_ids) > POOL_NORMAL_CLUSTERS:
         normals = np.asarray([row[5:] for row in materials[first_normal:]])
         weights = normal_weights[first_normal:len(materials)]
@@ -173,13 +168,8 @@ def generate(path, *, resolution=DEFAULT_RESOLUTION, merge_hidden=True):
 
         def remap_brick(brick):
             if isinstance(brick, dict):
-                return merge_uniform_children({slot: remap_brick(child) for slot, child in brick.items()}, 4)
-            if isinstance(brick, int):
-                return int(remap[brick])
-            values = remap[np.asarray(brick, dtype=np.uint16)]
-            if np.all(values == values[0]):
-                return int(values[0])
-            return tuple(values.tolist())
+                return {slot: remap_brick(child) for slot, child in brick.items()}
+            return tuple(remap[np.asarray(brick, dtype=np.uint16)].tolist())
 
         roots = {coord: remap_brick(brick) for coord, brick in roots.items()}
         materials[first_normal:] = [water + tuple(normal) for normal in centers]

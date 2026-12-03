@@ -62,6 +62,7 @@ def merge_uniform_children(children: dict[int, Brick], children_per_axis: int, *
 
     Child slots must follow the VXB layout. Missing slots are air, so a
     partial branch is returned as-is. Supports indices and direct rows.
+    Callers must determine that uniform lighting across the parent is appropriate.
     """
     if children and len(children) == children_per_axis**3:
         first = next(iter(children.values()))

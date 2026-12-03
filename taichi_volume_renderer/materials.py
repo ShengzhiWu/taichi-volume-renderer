@@ -51,10 +51,6 @@ def normalize_material_row(row, fields):
     return values
 
 
-def collapse_material_rows(rows):
-    return rows[0] if all(row == rows[0] for row in rows) else rows
-
-
 @dataclass(frozen=True, init=False)
 class MaterialTable:
     """An immutable palette shared by indexed canvases. Row zero is air."""

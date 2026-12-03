@@ -172,7 +172,7 @@ See `examples/canvas.py` for drawing on dense fields.
 
 #### Sparse
 
-The sparse canvas allocates bricks wherever you paint. Choose indexed mode for a shared material table or direct mode for per-voxel channel values.
+The sparse canvas allocates dense bricks wherever you paint. Choose indexed mode for a shared material table or direct mode for per-voxel channel values.
 
 ```python
 from taichi_volume_renderer.canvas import SparseCanvas
