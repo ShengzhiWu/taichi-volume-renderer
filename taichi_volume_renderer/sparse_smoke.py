@@ -9,7 +9,7 @@ import taichi as ti
 from . import _OrbitScene
 from .cxw import load_cxw, packed_color_materials
 from ._ground import _thicken_ground
-from .sparse_data import SparseVolumeData, index_brick_values
+from .sparse_data import SparseVolumeData, brick_layout, index_brick_values
 from ._smoke import (INTERFACE_ENTRY_OFFSET, REFRACTIVE_MAX_STEPS, ambient_light_parameters, apply_rgb_gamma,
                      composite_sample, crosses_refractive_interface, directional_light_parameters,
                      intersect_box, light_cache_channels, refract_at_interface,
@@ -51,6 +51,28 @@ class SparseSmokeScene(_OrbitScene):
     def from_cxw(cls, path, *, gamma=1.0, thicken_ground=0, **options):
         data = _thicken_ground(load_cxw(path), thicken_ground)
         return cls(data, gamma=gamma, **options)
+
+    @classmethod
+    def from_gpu_bricks(cls, coordinates, values, **options):
+        """Borrow a Taichi f32 RGBA vector field of shape (brick_count, 512).
+
+        Each row corresponds to one XYZ coordinate in units of 8³ bricks. The
+        field is zero-based, with x-fastest voxel slots. Use finite nonnegative
+        linear RGB and density values. Zero density represents air.
+
+        The registered coordinates stay fixed. Update the field with Taichi
+        kernels and call update_light() before rendering changed values.
+        """
+        if (not isinstance(values, ti.MatrixField) or values.n != 4 or values.m != 1
+                or values.dtype != ti.f32 or len(values.shape) != 2 or values.shape[1] != 512):
+            raise ValueError("Expected a Taichi f32 four-component vector field of shape (N, 512)")
+        if (options.get("storage") not in (None, "auto", "direct")
+                or options.get("gamma", 1.) != 1. or options.get("materials") is not None):
+            raise ValueError("GPU bricks require direct linear RGBA values")
+        data = brick_layout(coordinates)
+        if values.shape[0] != len(data.hierarchy.mixed_origins):
+            raise ValueError("Expected one field row per brick coordinate")
+        return cls(data, _gpu_values=values, **options)
 
     @classmethod
     def from_file(cls, path, *, grid_name=None, thicken_ground=0,
@@ -169,7 +191,7 @@ class SparseSmokeScene(_OrbitScene):
         index_of_refraction=None, refraction_mode="interface", interface_normals=None, emission=None,
         reflection_environment=None, refractive_shadow_passthrough="auto", caustic_photon_density=None,
         caustic_multiplier=1.0, caustic_dispersion=0.0, caustic_spectral_samples=3,
-        interface_normal_neighborhood="3*3*2", *, _frame_capacity=None,
+        interface_normal_neighborhood="3*3*2", *, _frame_capacity=None, _gpu_values=None,
     ):
         """Use voxel units for ray steps and the dense scene's units for point lights.
 
@@ -259,7 +281,13 @@ class SparseSmokeScene(_OrbitScene):
         self._max_steps = default_max_steps if max_steps is None else int(max_steps)
         super().__init__(background)
         self._init_lookup(data)
-        self._load_voxels(data.blocks, materials, density, gamma, storage)
+        if _gpu_values is None:
+            self._load_voxels(data.blocks, materials, density, gamma, storage)
+        else:
+            self._values = _gpu_values
+            self._value_channels = 4
+            self._direct = True
+            self._gray_materials = False
         if self._emissive:
             if self._direct or data.blocks.dtype != np.uint16:
                 raise ValueError("Emission requires indexed uint16 material codes")
@@ -379,7 +407,7 @@ class SparseSmokeScene(_OrbitScene):
     def _init_lookup(self, data):
         self.entity_count = len(data.entities)
         self.sector_count = len(data.sectors)
-        self.brick_count = len(data.blocks)
+        self.brick_count = len(data.hierarchy.mixed_origins) if data.blocks is None else len(data.blocks)
         self._regular_brick_count = self.brick_count - len(data.uniform_bricks)
         self._has_uniform_bricks = bool(data.uniform_bricks)
         self._native_hierarchy = data.hierarchy is not None

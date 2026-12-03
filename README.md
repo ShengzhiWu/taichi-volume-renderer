@@ -150,6 +150,35 @@ Use `--storage direct` to force float storage or `--storage indexed` to force ma
 
 Other importers can pass float densities shaped `(brick_count, 512)` or float RGB-density values shaped `(brick_count, 512, 4)` as `SparseVolumeData.blocks`.
 
+#### Render GPU-resident sparse bricks
+
+`SparseSmokeScene.from_gpu_bricks(coordinates, values)` renders directly from a Taichi field shared with your drawing or simulation kernels. Register the XYZ brick coordinates once in units of 8³ bricks. Each coordinate maps to the same row in a zero-based `ti.Vector.field(4, ti.f32, shape=(brick_count, 512))`. The channels are linear RGB and density, and the local slot is `x + 8*y + 64*z`. Reserve the brick coordinates you may write during the animation. A zero density leaves a voxel empty, so a registered brick can start empty or be cleared later.
+
+```python
+import taichi as ti
+from taichi_volume_renderer.sparse_smoke import SparseSmokeScene
+
+ti.init(arch=ti.cuda)
+values = ti.Vector.field(4, ti.f32, shape=(2, 512))
+pixels = ti.Vector.field(3, ti.f32, shape=(640, 480))
+scene = SparseSmokeScene.from_gpu_bricks(
+    [(0, 0, 0), (1, 0, 0)], values,
+    directional_light=((0, 0, 1), (1, 1, 1)),
+)
+
+@ti.kernel
+def paint(active_brick: ti.i32):
+    for brick, slot in values:
+        values[brick, slot] = ti.Vector([.2, .6, .9, .25 * (brick == active_brick)])
+
+for active_brick in range(2):
+    paint(active_brick)
+    scene.update_light()
+    scene.render(pixels)
+```
+
+Only the brick layout is uploaded at construction. The drawing, lighting, and rendering kernels share the field throughout the animation, so the voxel values need no per-frame CPU transfer. Keep the field alive in the same Taichi runtime as the scene.
+
 ### Real-Time Visualization
 
 The taichi-volume-renderer is built to work flawlessly with Taichi, enabling dynamic scene visualization. The following example solves a partial differential equation (PDE), specifically the Gray-Scott model, while visualizing the system's evolution in real-time. The script also saves an `.gif` animation. See `examples/pde.py`.

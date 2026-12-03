@@ -196,6 +196,62 @@ class SparseSmokeTest(unittest.TestCase):
                 self.assertIsNone(next(scenes, None))
                 self.assertEqual(build.call_count, len(expected))
 
+    def test_gpu_bricks_render_updates_to_the_borrowed_field(self):
+        ti.init(arch=ti.cpu)
+        self.addCleanup(ti.reset)
+        coordinates = [(4, 0, 0), (-1, 0, 0), (0, 0, 0)]
+        values = ti.Vector.field(4, ti.f32, shape=(len(coordinates), 512))
+        pixels = ti.Vector.field(3, ti.f32, shape=(32, 24))
+        options = dict(directional_light=((.5, 0., 1.), (1., 1., 1.)), ambient_light=(.1, .1, .1))
+        scene = SparseSmokeScene.from_gpu_bricks(coordinates, values, **options)
+        self.assertIs(scene._values, values)
+
+        @ti.kernel
+        def paint(red_row: ti.i32, blue_row: ti.i32):
+            for row, voxel in values:
+                rgba = ti.Vector.zero(ti.f32, 4)
+                if row == red_row and voxel % 8 < 4:
+                    rgba = ti.Vector([.8, .1, .15, .3])
+                elif row == blue_row:
+                    rgba = ti.Vector([.2, .4, .7, .25])
+                values[row, voxel] = rgba
+
+        def render(scene):
+            scene.update_light()
+            scene.render(pixels)
+            return pixels.to_numpy()
+
+        background = render(scene)
+        np.testing.assert_allclose(background, .2, atol=1e-6)
+        fields = tuple(MaterialField(name, "f32") for name in ("r", "g", "b", "density"))
+        locations = (((1, 0, 0), 0), ((-1, 0, 0), 3), ((0, 0, 0), 0))
+        red = (.8, .1, .15, .3)
+        blue = (.2, .4, .7, .25)
+        air = (0.,) * 4
+        previous = background
+        for red_row, blue_row in ((1, 2), (0, 1)):
+            paint(red_row, blue_row)
+            bricks = {}
+            for row, (root, slot) in enumerate(locations):
+                if row == red_row:
+                    samples = ((red,) * 4 + (air,) * 4) * 64
+                else:
+                    samples = ((blue if row == blue_row else air),) * 512
+                bricks.setdefault(root, {})[slot] = samples
+            frame = VxbScene(fields, None, (32, 8), bricks)
+            data, *_ = build_vxb_frame(frame, .22)
+            image = render(scene)
+            self.assertFalse(np.allclose(image, previous))
+            np.testing.assert_allclose(render(SparseSmokeScene(data, **options)), image, rtol=1e-5, atol=1e-6)
+            previous = image
+
+        paint(-1, -1)
+        np.testing.assert_allclose(render(scene), background, atol=1e-6)
+        with self.assertRaisesRegex(ValueError, "unique"):
+            SparseSmokeScene.from_gpu_bricks([coordinates[0]] * len(coordinates), values)
+        with self.assertRaisesRegex(ValueError, "one field row"):
+            SparseSmokeScene.from_gpu_bricks(coordinates[:1], values)
+
     def test_caustic_spectrum_has_neutral_mean_rgb(self):
         rgb = _spectral_rgb(np.array([370., 570., 575., 580., 650., 730.]))
         np.testing.assert_allclose(rgb[2], .5 * (rgb[1] + rgb[3]))
