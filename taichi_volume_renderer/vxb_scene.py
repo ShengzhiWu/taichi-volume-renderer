@@ -10,7 +10,7 @@ from operator import index
 
 import numpy as np
 
-from .materials import cluster_materials, collapse_material_rows
+from .materials import cluster_materials
 from .math import rotation_quaternion_to_matrix
 from .sparse_data import BrickHierarchy, Entity, SparseVolumeData
 from .vxb import VxbScene, _open_vxb, _read_exact, _vxb_writer, open_vxb_animation, save_vxb
@@ -273,9 +273,9 @@ def export_canvas(canvas, *, camera=None, mode=None, max_materials=None):
 
 
 @lru_cache(maxsize=256)
-def _dense_index(index, material_count):
+def _dense_index(index):
     # Keep fully painted indexed bricks voxel-lit in the VXB renderer.
-    return (index + material_count - 1,) + (index,) * 511
+    return (index,) * 512
 
 
 def _canvas_vxb_scenes(canvases, camera, mode, max_materials):
@@ -284,16 +284,15 @@ def _canvas_vxb_scenes(canvases, camera, mode, max_materials):
         for canvas in canvases:
             rows = canvas.material_table.rows if canvas.material_table is not None else None
             bricks = canvas.bricks
-            if rows is not None and mode != "direct":
+            if rows is not None:
                 translated = {}
                 for root, leaves in bricks.items():
                     translated[root] = (encoded[root] if previous.get(root) is leaves else {
-                        slot: _dense_index(leaf, len(rows)) if isinstance(leaf, Integral) else leaf
+                        slot: _dense_index(leaf) if isinstance(leaf, Integral) else leaf
                         for slot, leaf in leaves.items()
                     })
                 previous, encoded = bricks, translated
                 bricks = encoded
-                rows = rows + rows[1:]
             yield VxbScene(canvas.fields, rows, canvas.brick_sizes, bricks, camera)
 
     return convert_vxb_scenes(snapshots(), mode, max_materials)
@@ -315,7 +314,7 @@ def canvas_vxb_writer(path, canvas, camera, fps):
                 if value is None:
                     value = air
                 elif rows and isinstance(value, Integral):
-                    value = _dense_index(value, len(rows))
+                    value = _dense_index(value)
                 replacements.setdefault(root, {})[slot] = value
             write_frame(replacements, replacements=True)
 
@@ -324,15 +323,10 @@ def canvas_vxb_writer(path, canvas, camera, fps):
 
 def read_canvas_bricks(path, canvas):
     slots = (canvas.brick_sizes[0] // canvas.brick_sizes[1])**3
-    rows = canvas.material_table.rows if canvas.material_table is not None else ()
     with open_vxb_animation(path) as animation:
         for scene in animation.frames:
-            roots = {}
-            for root, brick in scene.bricks.items():
-                leaves = brick if isinstance(brick, dict) else dict.fromkeys(range(slots), brick)
-                roots[root] = ({slot: leaf[1] if isinstance(leaf, tuple) and leaf[0] >= len(rows) else leaf
-                                for slot, leaf in leaves.items()} if rows else leaves)
-            yield roots
+            yield {root: brick if isinstance(brick, dict) else dict.fromkeys(range(slots), brick)
+                   for root, brick in scene.bricks.items()}
 
 
 def _remap_scene(scene, palette, remap, air):
@@ -367,7 +361,7 @@ def convert_vxb_scenes(scenes, mode, max_materials):
         def decode(brick):
             if isinstance(brick, Integral):
                 return palette[brick]
-            return collapse_material_rows(tuple(palette[index] for index in brick))
+            return tuple(palette[index] for index in brick)
 
         for scene in scenes:
             yield _remap_scene(scene, None, decode, air)
@@ -398,8 +392,7 @@ def convert_vxb_scenes(scenes, mode, max_materials):
     def encode(brick):
         if not isinstance(brick[0], tuple):
             return indices[brick]
-        values = tuple(indices[row] for row in brick)
-        return values[0] if min(values) == max(values) else values
+        return tuple(indices[row] for row in brick)
 
     for scene in scenes:
         yield _remap_scene(scene, (air, *palette), encode, 0)

@@ -120,6 +120,29 @@ class VxbTest(unittest.TestCase):
                 self.assertEqual(raw, b"\x01" + struct.pack("<II", 1, 0) + b"\x03"
                                  + struct.pack("<HH", 1, 0) + value)
 
+    def test_same_material_dense_bricks_keep_their_representation(self):
+        fields = (MaterialField("density", "f32"),)
+        root, dense_root = (0, 0, 0), (1, 0, 0)
+        for materials, stone, water in ((((0.,), (.25,), (.5,)), 1, 2), (None, (.25,), (.5,))):
+            with self.subTest(materials=materials), tempfile.TemporaryDirectory() as directory:
+                path = Path(directory) / "dense.vxb"
+                dense = (stone,) * 512
+                initial = {root: stone, dense_root: {0: dense}}
+                uniform_children = dict.fromkeys(range(8), stone)
+                frames = [
+                    initial | {root: uniform_children},
+                    initial | {root: uniform_children | {0: dense}},
+                    initial | {root: uniform_children | {0: (water,) + dense[1:]}},
+                    initial | {root: uniform_children | {0: dense}},
+                    initial | {root: uniform_children},
+                    initial,
+                ]
+                scene = vxb.VxbScene(fields, materials, (16, 8), initial)
+                vxb.save_vxb(path, scene, frames=frames)
+                self.assertEqual(vxb.load_vxb(path), scene)
+                with vxb.open_vxb_animation(path) as animation:
+                    self.assertEqual([frame.bricks for frame in animation.frames], [initial, *frames])
+
 
 if __name__ == "__main__":
     unittest.main()

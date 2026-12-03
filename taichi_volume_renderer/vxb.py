@@ -31,7 +31,7 @@ _DIRECT_VALUES = 2
 _LEAF_VOXELS = 512
 
 MaterialRow = Tuple[Union[float, int, bool], ...]
-# Uniform bricks hold one value, mixed bricks hold 512, and branches map child slots.
+# Uniform bricks hold one value, dense bricks hold 512, and branches map child slots.
 Brick = Union[int, MaterialRow, Tuple[MaterialRow, ...], Dict[int, "Brick"]]
 
 
@@ -186,19 +186,12 @@ def _write_brick(stream, brick, ratios, level, width, count, row_format, *, delt
         stream.write(b"\x00" + payload)
     else:
         if not isinstance(brick, tuple) or level != len(ratios) or len(brick) != _LEAF_VOXELS:
-            raise ValueError("A mixed VXB brick needs 512 values at the smallest level")
+            raise ValueError("A dense VXB brick needs 512 values at the smallest level")
         if count:
-            if min(brick) == max(brick):
-                raise ValueError("Store a constant VXB brick as one uniform index")
             stream.write(b"\x02" + _pack_indices(brick, width, count))
         else:
-            rows = [_pack_row(row, *row_format) for row in brick]
-            layout = row_format[1]
-            first = layout.unpack(rows[0])
-            if all(layout.unpack(row) == first for row in rows[1:]):
-                raise ValueError("Store a constant VXB brick as one uniform row")
             stream.write(b"\x02")
-            stream.writelines(rows)
+            stream.writelines(_pack_row(row, *row_format) for row in brick)
 
 
 def _write_delta(stream, old, new, air, ratios, level, width, count, row_format):
@@ -231,6 +224,12 @@ def _write_delta(stream, old, new, air, ratios, level, width, count, row_format)
                 stream.truncate()
             else:
                 changed += 1
+        if not changed and inherited != air:
+            # Splitting a uniform brick can be significant without changing its values.
+            slot = min(new)
+            stream.write(_U32.pack(slot))
+            _write_brick(stream, new[slot], ratios, level + 1, width, count, row_format, delta=True)
+            changed = 1
         end = stream.tell()
         stream.seek(start)
         if changed:
@@ -240,12 +239,15 @@ def _write_delta(stream, old, new, air, ratios, level, width, count, row_format)
             stream.truncate()
         return
     if not isinstance(new, tuple) or level != len(ratios) or len(new) != _LEAF_VOXELS:
-        raise ValueError("A mixed VXB brick needs 512 values at the smallest level")
-    before = (old,) * _LEAF_VOXELS if _is_uniform(old, count) else old
+        raise ValueError("A dense VXB brick needs 512 values at the smallest level")
+    was_uniform = _is_uniform(old, count)
+    before = (old,) * _LEAF_VOXELS if was_uniform else old
     changes = [(slot, value) for slot, (previous, value) in enumerate(zip(before, new)) if previous != value]
     if changes:
         slots, values = zip(*changes)
         _write_voxel_changes(stream, slots, values, width, count, row_format)
+    elif was_uniform:
+        _write_voxel_changes(stream, (0,), new[:1], width, count, row_format)
 
 
 def _write_voxel_changes(stream, slots, values, width, count, row_format):
@@ -305,7 +307,7 @@ def _read_brick(stream, ratios, level, width, count, row_format, read_mixed=None
             if inherited != air:
                 children = {slot: children.get(slot, inherited) for slot in range(ratios[level]**3)}
             children = {slot: child for slot, child in children.items() if child != air}
-            return merge_uniform_children(children, ratios[level], indexed=bool(count)) if children else air
+            return children or air
         return children
     if tag == 3 and old is not None and level == len(ratios):
         length, = _U16.unpack(_read_exact(stream, 2))
@@ -327,20 +329,16 @@ def _read_brick(stream, ratios, level, width, count, row_format, read_mixed=None
             if count and value >= count:
                 raise ValueError("Invalid VXB voxel change index")
             values[slot] = value
-        first = values[0]
-        return first if all(value == first for value in values) else tuple(values)
+        return tuple(values)
     if tag == 2 and old is None and level == len(ratios):
         if read_mixed is not None:
             size = _LEAF_VOXELS * row_format[1].size if not count else _LEAF_VOXELS * width // 8
             return read_mixed(stream, size)
         if not count:
-            rows = tuple(_read_row(stream, *row_format) for _ in range(_LEAF_VOXELS))
-            if all(row == rows[0] for row in rows[1:]):
-                raise ValueError("Invalid VXB mixed brick with constant material values")
-            return rows
+            return tuple(_read_row(stream, *row_format) for _ in range(_LEAF_VOXELS))
         indices = tuple(_unpack_indices(_read_exact(stream, _LEAF_VOXELS * width // 8), width))
-        if max(indices) >= count or min(indices) == max(indices):
-            raise ValueError("Invalid VXB mixed brick indices")
+        if max(indices) >= count:
+            raise ValueError("Invalid VXB dense brick indices")
         return indices
     raise ValueError("Invalid VXB brick tag for this level")
 

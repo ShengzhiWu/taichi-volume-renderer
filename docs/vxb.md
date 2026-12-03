@@ -17,7 +17,9 @@ Canvas scene and animation exports preserve the source storage mode by default. 
 
 ## Brick hierarchy
 
-The file declares its brick sizes from largest to smallest. For example, a file can use `[128, 8]` or `[128, 32, 8]`. Missing bricks represent air. A uniform brick stores one material for its entire volume, even for a large block of solid rock or water. A brick with children lists only the child slots it uses. Mixed bricks at the smallest level store values for all 512 voxels in an 8³ grid.
+The file declares its brick sizes from largest to smallest. For example, a file can use `[128, 8]` or `[128, 32, 8]`. Missing bricks represent air. A uniform brick stores one material for its entire volume. A brick with children lists only the child slots it uses. Dense bricks at the smallest level store values for all 512 voxels in an 8³ grid, even if all voxels share a material.
+
+Use uniform bricks only where the material and expected lighting are both spatially smooth. A uniform brick saves storage and speeds up rendering by caching one light sample at its center. A dense brick caches light per voxel. Merging a same-material dense brick can therefore change the rendered result wherever lighting varies across it. VXB read and write operations preserve the chosen representation.
 
 A directory gives the offset and sizes of each top-level brick in a frame. Each top-level brick and its descendants are compressed as an independent raw Deflate stream, so a reader can access one top-level brick without inflating the others. An [annotated sample file](vxb-v2.md#decoder-reference) illustrates the hierarchy, uniform bricks, and cross-byte indices.
 
@@ -47,7 +49,7 @@ The current sparse renderer accepts the basic volume fields in either mode. Inde
 | `normal_x`, `normal_y`, `normal_z` | World-space interface normal. A zero vector uses the renderer's estimate. |
 | `emission_r`, `emission_g`, `emission_b` | Linear outgoing radiance added after ordinary lighting. This can carry baked caustics. |
 
-These rendering fields use `f32`. The importer accepts up to 65536 indexed material rows and preserves the file's brick levels and leaf sizes. The renderer computes one cached light value at the center of each uniform leaf and caches light per voxel in mixed leaves.
+These rendering fields use `f32`. The importer accepts up to 65536 indexed material rows and preserves the file's brick levels and leaf sizes. The renderer computes one cached light value at the center of each uniform leaf and caches light per voxel in dense leaves.
 
 ## Convert an existing CXW scene
 
