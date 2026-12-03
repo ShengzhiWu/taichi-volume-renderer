@@ -52,6 +52,28 @@ def _tree_counts(brick, indexed, counts):
         counts[2 if uniform else 1] += 1
 
 
+def _root_bounds(coordinates, size):
+    if not len(coordinates):
+        raise ValueError("VXB world has no occupied bricks")
+    lower = coordinates.min(axis=0) * size
+    upper = (coordinates.max(axis=0) + 1) * size
+    limits = np.iinfo(np.int32)
+    if np.any(lower < limits.min) or np.any(upper > limits.max):
+        raise ValueError("VXB world is outside the sparse renderer's signed voxel coordinates")
+    return lower, upper
+
+
+def vxb_frame_counts(scene):
+    """Count sectors, nodes, and leaf rows without building voxel buffers."""
+    _root_bounds(np.asarray(tuple(scene.bricks), dtype=np.int64), scene.brick_sizes[0])
+    counts = [0, 0, 0]
+    indexed = scene.materials is not None
+    for brick in scene.bricks.values():
+        _tree_counts(brick, indexed, counts)
+    nodes, mixed, uniform = counts
+    return len(scene.bricks), nodes, mixed + uniform, mixed, uniform
+
+
 def _write_tree(nodes, index, next_index, slot, brick, origin, sizes, write_leaf):
     if not isinstance(brick, dict):
         nodes[index] = slot, ~write_leaf(brick, origin, sizes[0]), 0
@@ -95,15 +117,9 @@ def _load_bricks(read_roots, sizes, materials, columns, density, *, packed_indic
     for coord, brick in read_roots(_skip_mixed if packed else None):
         roots.append(coord)
         _tree_counts(brick, indexed, counts)
-    if not roots:
-        raise ValueError("VXB world has no occupied bricks")
     node_count, mixed_count, uniform_count = counts
     coordinates = np.asarray(roots, dtype=np.int64)
-    lower = coordinates.min(axis=0) * sizes[0]
-    upper = (coordinates.max(axis=0) + 1) * sizes[0]
-    limits = np.iinfo(np.int32)
-    if np.any(lower < limits.min) or np.any(upper > limits.max):
-        raise ValueError("VXB world is outside the sparse renderer's signed voxel coordinates")
+    lower, upper = _root_bounds(coordinates, sizes[0])
 
     brick_count = mixed_count + uniform_count
     blocks = (np.empty((brick_count, 512), dtype=np.uint16) if indexed

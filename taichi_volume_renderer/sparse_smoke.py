@@ -112,34 +112,45 @@ class SparseSmokeScene(_OrbitScene):
         Consume each frame before advancing. Refresh lighting and caustics after each yield.
         """
         from .vxb import open_vxb_animation
-        from .vxb_scene import build_vxb_frame
+        from .vxb_scene import build_vxb_frame, vxb_frame_counts
 
         storage = options.get("storage")
         if storage not in (None, "auto", "indexed", "direct"):
             raise ValueError("storage must be 'auto', 'indexed', or 'direct'")
+        density = options.get("density", .22)
+        unmodified = (isinstance(thicken_ground, (int, np.integer))
+                      and not isinstance(thicken_ground, bool) and thicken_ground == 0)
 
         def frames(animation, end):
             for frame in islice(animation.frames, start, end):
                 frame_storage = "direct" if frame.materials is None else "indexed"
                 if storage not in (None, "auto", frame_storage):
                     raise ValueError(f"Reusable VXB frames require {frame_storage} storage for this file")
-                data, *optics = build_vxb_frame(frame, options.get("density", .22))
-                yield _thicken_ground(data, thicken_ground), optics
+                yield frame
+
+        def load_frame(frame):
+            data, *optics = build_vxb_frame(frame, density)
+            return _thicken_ground(data, thicken_ground), optics
 
         capacity = dict.fromkeys(("sectors", "nodes", "bricks", "mixed", "uniform"), 0)
         with open_vxb_animation(path) as animation:
             end = animation.frame_count if stop is None else stop
             if not 0 <= start < end <= animation.frame_count:
                 raise ValueError("Invalid VXB animation frame range")
-            for data, _ in frames(animation, end):
-                sizes = (len(data.sectors), len(data.hierarchy.nodes), len(data.blocks),
-                         len(data.hierarchy.mixed_origins), len(data.uniform_bricks))
+            for frame in frames(animation, end):
+                if unmodified:
+                    sizes = vxb_frame_counts(frame)
+                else:
+                    data, _ = load_frame(frame)
+                    sizes = (len(data.sectors), len(data.hierarchy.nodes), len(data.blocks),
+                             len(data.hierarchy.mixed_origins), len(data.uniform_bricks))
                 for key, size in zip(capacity, sizes):
                     capacity[key] = max(capacity[key], size)
 
         scene = None
         with open_vxb_animation(path) as animation:
-            for data, optics in frames(animation, end):
+            for frame in frames(animation, end):
+                data, optics = load_frame(frame)
                 if scene is None:
                     scene = cls._from_vxb_data(data, *optics, caustics, caustic_photon_density,
                                                _frame_capacity=capacity, **options)

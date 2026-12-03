@@ -15,7 +15,7 @@ from taichi_volume_renderer.sparse_data import Entity, SparseVolumeData, index_b
 from taichi_volume_renderer.sparse_smoke import SparseSmokeScene
 from taichi_volume_renderer.vdb import _density_bricks
 from taichi_volume_renderer.vxb import CameraPose, VxbScene, save_vxb
-from taichi_volume_renderer.vxb_scene import load_vxb_volume
+from taichi_volume_renderer.vxb_scene import build_vxb_frame, load_vxb_volume
 
 
 class SparseSmokeTest(unittest.TestCase):
@@ -166,11 +166,11 @@ class SparseSmokeTest(unittest.TestCase):
         red = (.8, .15, .2, .3)
         blue = (.2, .4, .7, .4)
         mixed = (blue,) * 256 + ((0., 0., 0., 0.),) * 256
-        initial = {(0, 0, 0): red}
-        expanded = {(0, 0, 0): mixed, (2, 0, 0): blue}
-        reduced = {(0, 0, 0): blue}
+        initial = {(0, 0, 0): {0: red}}
+        expanded = {(0, 0, 0): {0: mixed}, (1, 0, 0): {0: blue}}
+        reduced = {(0, 0, 0): {0: blue}}
         camera = CameraPose((4., 4., 28.), (0., 0., 0., 1.))
-        world = VxbScene(fields, None, (8,), initial, camera)
+        world = VxbScene(fields, None, (16, 8), initial, camera)
         options = dict(camera="saved", gamma=1.4, directional_light=((0., 0., 1.), (1., 1., 1.)))
         pixels = ti.Vector.field(3, dtype=ti.f32, shape=(24, 24))
 
@@ -185,13 +185,16 @@ class SparseSmokeTest(unittest.TestCase):
             expected = [render(SparseSmokeScene.from_file(path, frame=frame, **options)) for frame in range(3)]
             self.assertFalse(np.allclose(expected[0], expected[1]))
             self.assertFalse(np.allclose(expected[1], expected[2]))
-            scenes = SparseSmokeScene.iter_vxb_frames(path, **options)
-            scene = next(scenes)
-            np.testing.assert_allclose(render(scene), expected[0], rtol=1e-5, atol=1e-6)
-            for image in expected[1:]:
-                self.assertIs(next(scenes), scene)
-                np.testing.assert_allclose(render(scene), image, rtol=1e-5, atol=1e-6)
-            self.assertIsNone(next(scenes, None))
+            with patch("taichi_volume_renderer.vxb_scene.build_vxb_frame", wraps=build_vxb_frame) as build:
+                scenes = SparseSmokeScene.iter_vxb_frames(path, **options)
+                scene = next(scenes)
+                self.assertEqual(build.call_count, 1)
+                np.testing.assert_allclose(render(scene), expected[0], rtol=1e-5, atol=1e-6)
+                for image in expected[1:]:
+                    self.assertIs(next(scenes), scene)
+                    np.testing.assert_allclose(render(scene), image, rtol=1e-5, atol=1e-6)
+                self.assertIsNone(next(scenes, None))
+                self.assertEqual(build.call_count, len(expected))
 
     def test_caustic_spectrum_has_neutral_mean_rgb(self):
         rgb = _spectral_rgb(np.array([370., 570., 575., 580., 650., 730.]))
