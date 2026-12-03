@@ -20,11 +20,11 @@ class CanvasAnimationTest(unittest.TestCase):
     def edit_frames(self, animation):
         first = animation.new_frame()
         first.fill_box((0, 0, 0), (2, 1, 1), material=2)
-        painted = first.to_vxb_scene()
+        painted = first.bricks
         repeat = animation.new_frame()
         with self.assertRaises(RuntimeError):
             first.fill_box((0, 0, 0), (1, 1, 1), material=0)
-        self.assertIs(repeat.to_vxb_scene().bricks, painted.bricks)
+        self.assertIs(repeat.bricks, painted)
 
         source = make_canvas(animation.initial.material_table)
         source.fill_box((0, 0, 0), (1, 1, 1), material=2)
@@ -128,9 +128,9 @@ class CanvasAnimationTest(unittest.TestCase):
             CanvasAnimation(canvas)
         animation = IteratorAnimation.from_first_hits(canvas, (-1, 0, 0), np.array([[[2, 1]]]),
                                                       material=2, frame_count=3)
-        initial, first, second, repeat = [frame.to_vxb_scene().bricks for frame in animation]
+        initial, first, second, repeat = [frame.bricks for frame in animation]
         self.assertEqual(first[(0, 0, 0)][0][0], 2)
         self.assertIs(first[(-1, 0, 0)], initial[(-1, 0, 0)])
         self.assertEqual(second[(-1, 0, 0)][3][7], 2)
         self.assertIs(second, repeat)
-        self.assertIs(canvas.to_vxb_scene().bricks, initial)
+        self.assertIs(canvas.bricks, initial)

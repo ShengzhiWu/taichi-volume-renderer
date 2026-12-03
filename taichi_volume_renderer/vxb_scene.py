@@ -1,7 +1,9 @@
 """Adapt VXB scenes to renderer buffers and sparse canvases to VXB scenes."""
 
 from collections import Counter
+from contextlib import contextmanager
 from dataclasses import replace
+from functools import lru_cache
 from itertools import chain, islice
 from numbers import Integral
 from operator import index
@@ -11,7 +13,7 @@ import numpy as np
 from .materials import cluster_materials, collapse_material_rows
 from .math import rotation_quaternion_to_matrix
 from .sparse_data import BrickHierarchy, Entity, SparseVolumeData
-from .vxb import VxbScene, _open_vxb, _read_exact, open_vxb_animation
+from .vxb import VxbScene, _open_vxb, _read_exact, _vxb_writer, open_vxb_animation, save_vxb
 
 
 _NORMAL_FIELDS = ("normal_x", "normal_y", "normal_z")
@@ -267,12 +269,70 @@ def _build_volume(fields, materials, sizes, camera, read_roots, density, *, pack
 
 
 def export_canvas(canvas, *, camera=None, mode=None, max_materials=None):
-    rows = canvas.material_table.rows if canvas.material_table is not None else None
-    scene = VxbScene(canvas.fields, None if rows is None else rows + rows[1:],
-                     (32, 8), canvas.bricks, camera)
-    if mode is None and max_materials is None:
-        return scene
-    return next(convert_vxb_scenes((scene,), mode, max_materials))
+    return next(_canvas_vxb_scenes((canvas,), camera, mode, max_materials))
+
+
+@lru_cache(maxsize=256)
+def _dense_index(index, material_count):
+    # Keep fully painted indexed bricks voxel-lit in the VXB renderer.
+    return (index + material_count - 1,) + (index,) * 511
+
+
+def _canvas_vxb_scenes(canvases, camera, mode, max_materials):
+    def snapshots():
+        previous, encoded = {}, {}
+        for canvas in canvases:
+            rows = canvas.material_table.rows if canvas.material_table is not None else None
+            bricks = canvas.bricks
+            if rows is not None and mode != "direct":
+                translated = {}
+                for root, leaves in bricks.items():
+                    translated[root] = (encoded[root] if previous.get(root) is leaves else {
+                        slot: _dense_index(leaf, len(rows)) if isinstance(leaf, Integral) else leaf
+                        for slot, leaf in leaves.items()
+                    })
+                previous, encoded = bricks, translated
+                bricks = encoded
+                rows = rows + rows[1:]
+            yield VxbScene(canvas.fields, rows, canvas.brick_sizes, bricks, camera)
+
+    return convert_vxb_scenes(snapshots(), mode, max_materials)
+
+
+def save_canvases(path, canvases, *, camera, fps, mode, max_materials):
+    scenes = _canvas_vxb_scenes(canvases, camera, mode, max_materials)
+    save_vxb(path, next(scenes), frames=(scene.bricks for scene in scenes), fps=fps)
+
+
+@contextmanager
+def canvas_vxb_writer(path, canvas, camera, fps):
+    rows = canvas.material_table.rows if canvas.material_table is not None else ()
+    air = canvas._air
+    with _vxb_writer(path, export_canvas(canvas, camera=camera), fps) as write_frame:
+        def write_changes(changes):
+            replacements = {}
+            for (root, slot), value in changes.items():
+                if value is None:
+                    value = air
+                elif rows and isinstance(value, Integral):
+                    value = _dense_index(value, len(rows))
+                replacements.setdefault(root, {})[slot] = value
+            write_frame(replacements, replacements=True)
+
+        yield write_changes
+
+
+def read_canvas_bricks(path, canvas):
+    slots = (canvas.brick_sizes[0] // canvas.brick_sizes[1])**3
+    rows = canvas.material_table.rows if canvas.material_table is not None else ()
+    with open_vxb_animation(path) as animation:
+        for scene in animation.frames:
+            roots = {}
+            for root, brick in scene.bricks.items():
+                leaves = brick if isinstance(brick, dict) else dict.fromkeys(range(slots), brick)
+                roots[root] = ({slot: leaf[1] if isinstance(leaf, tuple) and leaf[0] >= len(rows) else leaf
+                                for slot, leaf in leaves.items()} if rows else leaves)
+            yield roots
 
 
 def _remap_scene(scene, palette, remap, air):

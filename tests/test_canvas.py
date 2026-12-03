@@ -9,6 +9,7 @@ class SparseCanvasTest(unittest.TestCase):
         table = MaterialTable([MaterialField("density", "f32")], [(0.,), (1.,), (.5,)])
         canvas = SparseCanvas(mode="indexed", material_table=table)
         canvas.fill_box((-8, 0, 0), (16, 8, 8), material=1)
+        self.assertEqual(canvas.bricks[(0, 0, 0)][0], 1)
         initial = canvas.to_vxb_scene()
         canvas.fill_box((-1, 0, 0), (2, 1, 1), material=2)
         edited = canvas.to_vxb_scene()

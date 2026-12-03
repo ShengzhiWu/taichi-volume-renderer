@@ -645,6 +645,10 @@ class SparseCanvas:
         return self._material_table
 
     @property
+    def brick_sizes(self):
+        return (32, 8)
+
+    @property
     def _air(self):
         if self.mode == "indexed":
             return 0
@@ -677,11 +681,9 @@ class SparseCanvas:
         if self.mode == "direct":
             brick = collapse_material_rows(tuple(map(tuple, voxels.reshape(-1, len(self.fields)).tolist())))
             return None if brick == self._air else brick
-        if not voxels.any():
-            return None
-        if (voxels == voxels.flat[0]).all():
-            # VXB requires distinct indices to store a fully painted brick densely.
-            voxels.flat[0] += len(self.material_table.rows) - 1
+        first = int(voxels.flat[0])
+        if (voxels == first).all():
+            return first or None
         return tuple(voxels.ravel().tolist())
 
     def _leaf_values(self, root, slot):
@@ -692,12 +694,9 @@ class SparseCanvas:
                 return np.broadcast_to(np.asarray(self._air if values is None else values, dtype=object),
                                        shape).copy()
             return np.array(values, dtype=object).reshape(shape)
-        if values is None:
-            return np.zeros((8, 8, 8), dtype=np.int64)
-        voxels = np.array(values, dtype=np.int64).reshape((8, 8, 8))
-        if voxels.flat[0] >= len(self.material_table.rows):
-            voxels.flat[0] -= len(self.material_table.rows) - 1
-        return voxels
+        if isinstance(values, Integral) or values is None:
+            return np.full((8, 8, 8), values or 0, dtype=np.int64)
+        return np.array(values, dtype=np.int64).reshape((8, 8, 8))
 
     @staticmethod
     def _update(roots, updates):
@@ -743,10 +742,7 @@ class SparseCanvas:
     def _paint_box(self, low, high, value, block=None):
         if np.any(high <= low):
             return
-        full = None
-        if block is None:
-            full = ((value if any(value) else None) if self.mode == "direct"
-                    else self._encode(np.full(512, value, dtype=np.int64)))
+        full = value if (any(value) if isinstance(value, tuple) else value) else None
         updates = []
         aligned = block is None and not np.any(low % 8) and not np.any(high % 8)
         for coord in product(*(range(a // 8, (b + 7) // 8) for a, b in zip(low, high))):
@@ -769,7 +765,7 @@ class SparseCanvas:
 
     @property
     def bricks(self):
-        """Return the current sparse bricks. Treat the mapping as read-only."""
+        """Return the read-only brick hierarchy. Uniform leaves store one value."""
         self._require_active()
         return self._roots
 
