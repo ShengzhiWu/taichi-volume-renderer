@@ -6,11 +6,14 @@ import numpy as np
 
 from taichi_volume_renderer.animation import CanvasAnimation, ComputedAnimation, IteratorAnimation, VxbStreamAnimation
 from taichi_volume_renderer.canvas import SparseCanvas
+from taichi_volume_renderer.materials import MaterialTable
 from taichi_volume_renderer.vxb import MaterialField, open_vxb_animation
 
 
-def make_canvas():
-    return SparseCanvas((MaterialField("density", "f32"),), ((0.,), (1.,), (.5,)))
+def make_canvas(table=None):
+    if table is None:
+        table = MaterialTable([MaterialField("density", "f32")], [(0.,), (1.,), (.5,)])
+    return SparseCanvas(mode="indexed", material_table=table)
 
 
 class CanvasAnimationTest(unittest.TestCase):
@@ -23,7 +26,7 @@ class CanvasAnimationTest(unittest.TestCase):
             first.fill_box((0, 0, 0), (1, 1, 1), material=0)
         self.assertIs(repeat.to_vxb_scene().bricks, painted.bricks)
 
-        source = make_canvas()
+        source = make_canvas(animation.initial.material_table)
         source.fill_box((0, 0, 0), (1, 1, 1), material=2)
         last = animation.append_frame(source)
         source.fill_box((0, 0, 0), (1, 1, 1), material=0)
@@ -67,6 +70,56 @@ class CanvasAnimationTest(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 frame.to_vxb_scene()
             self.assertFalse(path.exists())
+
+    def test_append_checks_mode_palette_identity_and_channels_before_commit(self):
+        indexed = make_canvas()
+        animation = ComputedAnimation(indexed)
+        pending = animation.new_frame()
+        self.assertIs(pending.material_table, indexed.material_table)
+        with self.assertRaisesRegex(ValueError, "same material table object"):
+            animation.append_frame(make_canvas())
+        with self.assertRaisesRegex(ValueError, "storage mode"):
+            animation.append_frame(SparseCanvas(mode="direct", fields=indexed.fields))
+        pending.fill_box((0, 0, 0), (1, 1, 1), material=1)
+        animation.append_frame(make_canvas(indexed.material_table))
+
+        direct = SparseCanvas(mode="direct", fields=[MaterialField("density", "f32"), MaterialField("tag", "i32")])
+        animation = ComputedAnimation(direct)
+        pending = animation.new_frame()
+        with self.assertRaisesRegex(ValueError, "storage mode"):
+            animation.append_frame(indexed)
+        for fields in ([MaterialField("density", "f32")], list(reversed(direct.fields)),
+                       [MaterialField("a", "f32"), MaterialField("tag", "i32")],
+                       [MaterialField("density", "f32"), MaterialField("tag", "bool")]):
+            with self.assertRaisesRegex(ValueError, "same channel"):
+                animation.append_frame(SparseCanvas(mode="direct", fields=fields))
+        pending.fill_box((0, 0, 0), (1, 1, 1), material=(.5, 1))
+        animation.append_frame(SparseCanvas(mode="direct", fields=list(direct.fields)))
+
+    def test_direct_stream_and_indexed_export_share_one_palette_across_frames(self):
+        canvas = SparseCanvas(mode="direct", fields=[MaterialField("density", "f32")])
+        canvas.fill_box((0, 0, 0), (8, 8, 8), material=(.5,))
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "direct.vxb"
+            with VxbStreamAnimation(canvas, path) as stream:
+                self.assertEqual(stream.mode, "direct")
+                stream.new_frame().paint_values((7, 0, 0), [[[(0.,), (.75,)]]])
+            initial, edited = list(stream)
+            self.assertEqual(initial.to_vxb_scene().bricks[(0, 0, 0)][0], (.5,))
+            self.assertEqual(edited.to_vxb_scene().bricks[(0, 0, 0)][0][7], (0.,))
+            self.assertEqual(edited.to_vxb_scene().bricks[(0, 0, 0)][1][0], (.75,))
+            computed = ComputedAnimation(canvas)
+            computed.new_frame().paint_values((7, 0, 0), [[[(0.,), (.75,)]]])
+            computed_path = Path(directory) / "computed.vxb"
+            computed.save_vxb(computed_path)
+            self.assertEqual(path.read_bytes(), computed_path.read_bytes())
+            indexed = Path(directory) / "indexed.vxb"
+            stream.save_vxb(indexed, mode="indexed")
+            with open_vxb_animation(indexed) as animation:
+                first, last = animation.frames
+                self.assertEqual(first.materials, ((0.,), (.5,), (.75,)))
+                self.assertEqual(first.materials, last.materials)
+                self.assertEqual(last.bricks[(0, 0, 0)][1][0], 2)
 
     def test_iterator_first_hits_preserve_canvas(self):
         canvas = make_canvas()

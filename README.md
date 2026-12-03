@@ -171,16 +171,26 @@ See `examples/canvas.py` for drawing on dense fields.
 
 #### Sparse
 
-The sparse canvas allocates bricks wherever you paint.
+The sparse canvas allocates bricks wherever you paint. Choose indexed mode for a shared material table or direct mode for per-voxel channel values.
 
 ```python
 from taichi_volume_renderer.canvas import SparseCanvas
+from taichi_volume_renderer.materials import MaterialTable
 from taichi_volume_renderer.vxb import MaterialField
 
 fields = [MaterialField("density", "f32")]  # One column of 32-bit float densities
 materials = [(0.0,), (1.0,), (0.1,)]  # Rows 0, 1, and 2. Use row 0 (air) to erase
-canvas = SparseCanvas(fields, materials)  # No resolution required
+table = MaterialTable(fields, materials)  # Share this object across indexed frames
+canvas = SparseCanvas(mode="indexed", material_table=table)  # No resolution required
 canvas.fill_box((-16, -16, -8), (32, 32, 8), material=1)  # XYZ start and size in voxel units
+```
+
+```python
+from taichi_volume_renderer.canvas import SparseCanvas
+
+smoke = SparseCanvas(mode="direct", fields=fields)
+smoke.fill_box((0, 0, 0), (8, 8, 8), material=(0.2,))  # Write density directly
+smoke.paint_values((0, 0, 0), [[[(0.1,), (0.3,)]]])  # Replace two neighboring voxels with a ZYXC patch
 ```
 
 ##### Animation
@@ -194,7 +204,7 @@ frame.fill_box((0, 0, 0), (4, 4, 8), material=2)  # Paint with material row 2
 animation.finish_frame()  # Commit changed bricks and retire this editor
 ```
 
-Use `append_frame(canvas)` to start from a separate canvas with the same material table. Starting another frame also commits the current editor. Iterate over the animation to read the complete canvases in order, starting with the initial canvas.
+The animation inherits the initial canvas's mode. `append_frame(canvas)` accepts an indexed canvas that shares the same material table object or a direct canvas whose channel names, types, and order match. Starting another frame also commits the current editor. Iterate over the animation to read the complete canvases in order, starting with the initial canvas.
 
 `ComputedAnimation` keeps the initial canvas and the changes in memory. Use `VxbStreamAnimation(canvas, path)` as a context manager to write each committed frame as it is completed. Exiting normally commits the last frame and finalizes the file. `IteratorAnimation` accepts a custom source of frame changes for sequential playback.
 

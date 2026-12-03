@@ -13,6 +13,8 @@ Each file declares its material fields by name and type. Fields can be 32-bit fl
 
 The file header selects the mode. Both modes use the same brick layout.
 
+Canvas scene and animation exports preserve the source storage mode by default. Pass `mode="direct"` or `mode="indexed"` to `canvas.to_vxb_scene()` or `animation.save_vxb()` to choose the output format. Direct-to-indexed export deduplicates equal rows and uses one table for the entire animation. An optional positive `max_materials` limits the number of non-air entries by clustering floating-point channels when needed. A VXB stream writes in its source mode while open and can be converted after it closes.
+
 ## Brick hierarchy
 
 The file declares its brick sizes from largest to smallest. For example, a file can use `[128, 8]` or `[128, 32, 8]`. Missing bricks represent air. A uniform brick stores one material for its entire volume, even for a large block of solid rock or water. A brick with children lists only the child slots it uses. Mixed bricks at the smallest level store values for all 512 voxels in an 8³ grid.

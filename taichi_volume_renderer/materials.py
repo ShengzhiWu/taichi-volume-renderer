@@ -1,8 +1,24 @@
-"""Utilities for clustering numerical material properties."""
+"""Material tables and utilities for clustering numerical properties."""
 
+from dataclasses import dataclass
 from numbers import Integral
 
 import numpy as np
+
+
+@dataclass(frozen=True, init=False)
+class MaterialTable:
+    """An immutable palette shared by indexed canvases. Row zero is air."""
+
+    fields: tuple
+    rows: tuple
+
+    def __init__(self, fields, rows):
+        fields, rows = tuple(fields), tuple(map(tuple, rows))
+        if not fields or not rows or any(len(row) != len(fields) for row in rows):
+            raise ValueError("Expected a material schema and matching rows, including air")
+        object.__setattr__(self, "fields", fields)
+        object.__setattr__(self, "rows", rows)
 
 
 def cluster_materials(materials, frequencies, count):

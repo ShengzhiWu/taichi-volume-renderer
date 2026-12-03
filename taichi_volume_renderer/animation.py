@@ -1,4 +1,4 @@
-"""Animate an indexed sparse canvas using changes to its leaf bricks."""
+"""Animate a sparse canvas using changes to its leaf bricks."""
 
 from abc import ABC, abstractmethod
 from itertools import product
@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 
-from .canvas import SparseCanvas
+from .canvas import SparseCanvas, _vxb_scenes
 from .vxb import _vxb_writer, open_vxb_animation, save_vxb
 
 
@@ -21,12 +21,22 @@ class CanvasAnimation(ABC):
     def initial(self):
         return self._initial._fork()
 
+    @property
+    def mode(self):
+        return self._initial.mode
+
     @abstractmethod
     def iter_frames(self):
         """Yield independent canvases in order, starting with the first frame."""
 
     def __iter__(self):
         return self.iter_frames()
+
+    def save_vxb(self, path, *, camera=None, fps=24., mode=None, max_materials=None):
+        """Export the animation, optionally converting its storage mode."""
+        frames = (frame.to_vxb_scene(camera=camera) for frame in self)
+        scenes = _vxb_scenes(frames, mode, max_materials)
+        save_vxb(path, next(scenes), frames=(scene.bricks for scene in scenes), fps=fps)
 
     def _expand(self, frames):
         roots = self._initial._roots
@@ -50,10 +60,10 @@ def _difference(before, after):
     return changes
 
 
-def _write_changes(write_frame, changes):
+def _write_changes(write_frame, changes, air):
     replacements = {}
     for (root, slot), values in changes.items():
-        replacements.setdefault(root, {})[slot] = 0 if values is None else values
+        replacements.setdefault(root, {})[slot] = air if values is None else values
     write_frame(replacements, replacements=True)
 
 
@@ -71,8 +81,14 @@ class _EditableAnimation(CanvasAnimation):
     def append_frame(self, canvas):
         """Commit the current frame and start an editable copy of canvas."""
         canvas._require_active()
-        if (canvas._fields, canvas._materials) != (self._initial._fields, self._initial._materials):
-            raise ValueError("All frames must use the initial canvas's material table")
+        if canvas.mode != self.mode:
+            raise ValueError("The canvas storage mode must match the animation")
+        if self.mode == "indexed":
+            if canvas.material_table is not self._initial.material_table:
+                raise ValueError("Indexed frames must share the same material table object")
+        elif (tuple((field.name, field.type) for field in canvas.fields)
+              != tuple((field.name, field.type) for field in self._initial.fields)):
+            raise ValueError("Direct frames must have the same channel names, types and order")
         roots = canvas._roots
         self.finish_frame()
         return self._edit(roots, _difference(self._tail, roots))
@@ -115,11 +131,14 @@ class ComputedAnimation(_EditableAnimation):
         self.finish_frame()
         return self._expand(tuple(self._frames))
 
-    def save_vxb(self, path, *, camera=None, fps=24.):
+    def save_vxb(self, path, *, camera=None, fps=24., mode=None, max_materials=None):
+        if max_materials is not None or (mode is not None and mode != self.mode):
+            return super().save_vxb(path, camera=camera, fps=fps, mode=mode, max_materials=max_materials)
         self.finish_frame()
+        air = self._initial._air
         with _vxb_writer(path, self._initial.to_vxb_scene(camera=camera), fps) as write_frame:
             for changes in self._frames:
-                _write_changes(write_frame, changes)
+                _write_changes(write_frame, changes, air)
 
 
 class VxbStreamAnimation(_EditableAnimation):
@@ -162,14 +181,17 @@ class VxbStreamAnimation(_EditableAnimation):
         return super()._edit(roots, changes)
 
     def _store(self, changes):
-        _write_changes(self._writer, changes)
+        _write_changes(self._writer, changes, self._initial._air)
 
     def iter_frames(self):
         if not self._saved:
             raise RuntimeError("Finish writing the VXB stream before reading frames")
         with open_vxb_animation(self._path) as animation:
             for scene in animation.frames:
-                yield self._initial._fork(scene.bricks)
+                # The codec may collapse a completely uniform 32-voxel root.
+                roots = {root: brick if isinstance(brick, dict) else dict.fromkeys(range(64), brick)
+                         for root, brick in scene.bricks.items()}
+                yield self._initial._fork(roots)
 
 
 class IteratorAnimation(CanvasAnimation):
@@ -186,11 +208,6 @@ class IteratorAnimation(CanvasAnimation):
     def iter_frames(self):
         return self._expand(self._changes)
 
-    def save_vxb(self, path, *, camera=None, fps=24.):
-        frames = self.iter_frames()
-        initial = next(frames).to_vxb_scene(camera=camera)
-        save_vxb(path, initial, frames=(frame._roots for frame in frames), fps=fps)
-
     @classmethod
     def from_first_hits(cls, canvas, origin, first_frames, *, material, frame_count):
         """Compile a ZYX array of one-based first-hit frames at an XYZ origin."""
@@ -199,7 +216,7 @@ class IteratorAnimation(CanvasAnimation):
 
 
 def _first_hit_changes(canvas, origin, first_frames, material, frame_count):
-    canvas._check_material(material)
+    material = canvas._paint_value(material)
     if not isinstance(frame_count, Integral) or frame_count < 1:
         raise ValueError("Expected a positive integer frame count")
     frame_count = int(frame_count)
@@ -215,13 +232,23 @@ def _first_hit_changes(canvas, origin, first_frames, material, frame_count):
                          constant_values=frame_count + 1)
     lower = origin // 8
     changes = [{} for _ in range(frame_count)]
+    direct = canvas.mode == "direct"
+    air = canvas._air
+    if direct:
+        material = np.asarray(material, dtype=object)
     for z, y, x in product(*(range(0, size, 8) for size in arrival.shape)):
         block = arrival[z:z + 8, y:y + 8, x:x + 8].ravel()
         root, slot = canvas._leaf_slot(*(lower + (x // 8, y // 8, z // 8)))
         previous = canvas._roots.get(root, {}).get(slot)
-        base = canvas._leaf_values(root, slot).ravel() if previous is not None else 0
+        base = air
+        if previous is not None:
+            voxels = canvas._leaf_values(root, slot)
+            base = voxels.reshape(512, -1) if direct else voxels.ravel()
+        elif direct:
+            base = np.asarray(air, dtype=object)
         for frame in np.unique(block):
             if frame <= frame_count:
-                values = canvas._encode(np.where(block <= frame, material, base))
+                hit = block <= frame
+                values = canvas._encode(np.where(hit[:, None] if direct else hit, material, base))
                 changes[frame - 1][root, slot] = values
     yield from changes

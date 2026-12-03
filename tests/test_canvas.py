@@ -1,12 +1,14 @@
 import unittest
 
 from taichi_volume_renderer.canvas import SparseCanvas
+from taichi_volume_renderer.materials import MaterialTable
 from taichi_volume_renderer.vxb import MaterialField
 
 
 class SparseCanvasTest(unittest.TestCase):
     def test_paint_and_erase_across_brick_boundaries(self):
-        canvas = SparseCanvas((MaterialField("density", "f32"),), ((0.,), (1.,), (.5,)))
+        table = MaterialTable([MaterialField("density", "f32")], [(0.,), (1.,), (.5,)])
+        canvas = SparseCanvas(mode="indexed", material_table=table)
         canvas.fill_box((-8, 0, 0), (16, 8, 8), material=1)
         initial = canvas.to_vxb_scene()
         canvas.fill_box((-1, 0, 0), (2, 1, 1), material=2)
@@ -16,3 +18,34 @@ class SparseCanvasTest(unittest.TestCase):
         self.assertEqual(initial.materials[initial.bricks[(0, 0, 0)][0][0]], (1.,))
         canvas.fill_box((-8, 0, 0), (16, 8, 8), material=0)
         self.assertEqual(canvas.to_vxb_scene().bricks, {})
+
+    def test_direct_uniform_bricks_and_channel_values(self):
+        fields = [MaterialField("density", "f32"), MaterialField("tag", "i32"), MaterialField("mask", "bool")]
+        canvas = SparseCanvas(mode="direct", fields=fields)
+        canvas.fill_box((-8, 0, 0), (16, 8, 8), material=(.5, 7, True))
+        initial = canvas.to_vxb_scene()
+        self.assertIsNone(initial.materials)
+        self.assertEqual(initial.bricks[(0, 0, 0)][0], (.5, 7, True))
+        canvas.paint_values((-1, 0, 0), [[[(.25, 2, False), (0., 0, False)]]])
+        painted = canvas.to_vxb_scene()
+        self.assertEqual(painted.bricks[(-1, 0, 0)][3][7], (.25, 2, False))
+        self.assertIs(painted.bricks[(-1, 0, 0)][3][7][2], False)
+        self.assertEqual(painted.bricks[(0, 0, 0)][0][0], (0., 0, False))
+        indexed = canvas.to_vxb_scene(mode="indexed")
+        leaf = indexed.bricks[(-1, 0, 0)][3]
+        self.assertEqual(indexed.materials[leaf[7]], (.25, 2, False))
+
+    def test_direct_export_clusters_non_air_rows(self):
+        canvas = SparseCanvas(mode="direct", fields=[MaterialField("density", "f32")])
+        canvas.paint_values((0, 0, 0), [[[(.25,), (.75,)]]])
+        indexed = canvas.to_vxb_scene(mode="indexed", max_materials=1)
+        self.assertEqual(indexed.materials, ((0,), (.5,)))
+        self.assertEqual(indexed.bricks[(0, 0, 0)][0][:3], (1, 1, 0))
+
+    def test_indexed_export_to_direct_uses_zero_for_air(self):
+        table = MaterialTable([MaterialField("density", "f32")], [(4.,), (.5,)])
+        canvas = SparseCanvas(mode="indexed", material_table=table)
+        canvas.fill_box((0, 0, 0), (1, 1, 1), material=1)
+        scene = canvas.to_vxb_scene(mode="direct")
+        self.assertIsNone(scene.materials)
+        self.assertEqual(scene.bricks[(0, 0, 0)][0][:2], ((.5,), (0,)))

@@ -1,10 +1,15 @@
-from itertools import product
+from collections import Counter
+from copy import copy
+from dataclasses import replace
+from io import BytesIO
+from itertools import chain, product
 from numbers import Integral
 
 import numpy as np
 import taichi as ti
 from .math import compute_covariance_inv, rotation_matrix_to_quaternion, rotation_quaternion_to_matrix, quaternion_multiply
-from .vxb import VxbScene
+from .materials import MaterialTable, cluster_materials
+from .vxb import VxbScene, _material_layout, _pack_row, _read_row
 
 def construct_frame(x, y=None):
     x /= np.linalg.norm(x)
@@ -614,15 +619,40 @@ def gaussian_splatting(  # Render Gaussian splatting data (Tested with data expo
 
 
 class SparseCanvas:
-    """Paint indexed materials in world voxel coordinates. Index zero is air."""
+    """Paint in world voxel coordinates using material indices or channel values."""
 
-    def __init__(self, fields, materials):
-        self._fields = tuple(fields)
-        self._materials = tuple(map(tuple, materials))
-        if not self._fields or not self._materials or any(len(row) != len(self._fields) for row in self._materials):
-            raise ValueError("Expected a material schema and matching rows, including air")
+    def __init__(self, *, mode, fields=None, material_table=None):
+        if mode == "indexed" and isinstance(material_table, MaterialTable) and fields is None:
+            self._fields = material_table.fields
+        elif mode == "direct" and fields is not None and material_table is None:
+            self._fields = tuple(fields)
+            if not self._fields:
+                raise ValueError("Expected at least one channel")
+        else:
+            raise ValueError("Provide a material table for indexed mode or fields for direct mode")
+        self._mode = mode
+        self._material_table = material_table
+        self._row_format = (self._fields, _material_layout(self._fields)[1])
         self._roots = {}
         self._changes = None
+
+    @property
+    def mode(self):
+        return self._mode
+
+    @property
+    def fields(self):
+        return self._fields
+
+    @property
+    def material_table(self):
+        return self._material_table
+
+    @property
+    def _air(self):
+        if self.mode == "indexed":
+            return 0
+        return tuple(False if field.type == "bool" else 0 for field in self.fields)
 
     def _require_active(self):
         if self._roots is None:
@@ -630,33 +660,48 @@ class SparseCanvas:
 
     def _fork(self, roots=None):
         self._require_active()
-        canvas = SparseCanvas(self._fields, self._materials)
+        canvas = copy(self)
         canvas._roots = self._roots if roots is None else roots
+        canvas._changes = None
         return canvas
 
-    def _check_material(self, material):
-        if not isinstance(material, Integral) or isinstance(material, bool) or not 0 <= material < len(self._materials):
-            raise ValueError("Material index is outside the palette")
+    def _paint_value(self, material):
+        if self.mode == "indexed":
+            if (not isinstance(material, Integral) or isinstance(material, bool)
+                    or not 0 <= material < len(self.material_table.rows)):
+                raise ValueError("Material index is outside the palette")
+            return int(material)
+        row = tuple(value.item() if isinstance(value, np.generic) else value for value in material)
+        return _read_row(BytesIO(_pack_row(row, *self._row_format)), *self._row_format)
 
     @staticmethod
     def _leaf_slot(x, y, z):
         return (x // 4, y // 4, z // 4), x % 4 + 4 * (y % 4 + 4 * (z % 4))
 
     def _encode(self, voxels):
+        if self.mode == "direct":
+            brick = _direct_brick(tuple(map(tuple, voxels.reshape(-1, len(self.fields)).tolist())))
+            return None if brick == self._air else brick
         if not voxels.any():
             return None
         if (voxels == voxels.flat[0]).all():
             # VXB requires distinct indices to store a fully painted brick densely.
-            voxels.flat[0] += len(self._materials) - 1
+            voxels.flat[0] += len(self.material_table.rows) - 1
         return tuple(voxels.ravel().tolist())
 
     def _leaf_values(self, root, slot):
         values = self._roots.get(root, {}).get(slot)
+        if self.mode == "direct":
+            shape = (8, 8, 8, len(self.fields))
+            if values is None or not isinstance(values[0], tuple):
+                return np.broadcast_to(np.asarray(self._air if values is None else values, dtype=object),
+                                       shape).copy()
+            return np.array(values, dtype=object).reshape(shape)
         if values is None:
             return np.zeros((8, 8, 8), dtype=np.int64)
         voxels = np.array(values, dtype=np.int64).reshape((8, 8, 8))
-        if voxels.flat[0] >= len(self._materials):
-            voxels.flat[0] -= len(self._materials) - 1
+        if voxels.flat[0] >= len(self.material_table.rows):
+            voxels.flat[0] -= len(self.material_table.rows) - 1
         return voxels
 
     @staticmethod
@@ -680,16 +725,35 @@ class SparseCanvas:
     def fill_box(self, start, size, *, material):
         """Paint a box over voxel centers in [start, start + size)."""
         self._require_active()
-        self._check_material(material)
+        value = self._paint_value(material)
         start, size = np.asarray(start, dtype=float), np.asarray(size, dtype=float)
         if start.shape != (3,) or size.shape != (3,) or not np.isfinite([start, size]).all() or np.any(size <= 0):
             raise ValueError("Expected finite XYZ coordinates and positive box dimensions")
         low, high = (np.ceil(point - .5).astype(int) for point in (start, start + size))
+        self._paint_box(low, high, value)
+
+    def paint_values(self, origin, values):
+        """Replace a ZYXC region with direct channel values, in field order."""
+        self._require_active()
+        if self.mode != "direct":
+            raise ValueError("paint_values requires direct mode")
+        origin, values = np.asarray(origin), np.asarray(values, dtype=object)
+        if (origin.shape != (3,) or origin.dtype.kind not in "iu"
+                or values.ndim != 4 or values.shape[-1] != len(self.fields)):
+            raise ValueError("Expected an integer XYZ origin and a ZYXC channel array")
+        rows = [self._paint_value(row) for row in values.reshape(-1, len(self.fields))]
+        block = np.asarray(rows, dtype=object).reshape(values.shape)
+        self._paint_box(origin, origin + values.shape[2::-1], None, block)
+
+    def _paint_box(self, low, high, value, block=None):
         if np.any(high <= low):
             return
-        full = self._encode(np.full(512, material, dtype=np.int64))
+        full = None
+        if block is None:
+            full = ((value if any(value) else None) if self.mode == "direct"
+                    else self._encode(np.full(512, value, dtype=np.int64)))
         updates = []
-        aligned = not np.any(low % 8) and not np.any(high % 8)
+        aligned = block is None and not np.any(low % 8) and not np.any(high % 8)
         for coord in product(*(range(a // 8, (b + 7) // 8) for a, b in zip(low, high))):
             root, slot = self._leaf_slot(*coord)
             values = full
@@ -697,18 +761,100 @@ class SparseCanvas:
                 origin = np.array(coord) * 8
                 start, stop = np.maximum(low - origin, 0), np.minimum(high - origin, 8)
                 voxels = self._leaf_values(root, slot)
-                voxels[tuple(slice(a, b) for a, b in zip(start[::-1], stop[::-1]))] = material
+                if block is not None:
+                    offset = origin - low
+                    value = block[tuple(slice(a, b) for a, b in zip((start + offset)[::-1],
+                                                                    (stop + offset)[::-1]))]
+                voxels[tuple(slice(a, b) for a, b in zip(start[::-1], stop[::-1]))] = value
                 values = self._encode(voxels)
             updates.append((root, slot, values))
         self._roots = self._update(self._roots, updates)
         if self._changes is not None:
             self._changes.update(((root, slot), values) for root, slot, values in updates)
 
-    def to_vxb_scene(self, *, camera=None):
-        """Capture the base canvas. Treat the snapshot as read-only."""
+    def to_vxb_scene(self, *, camera=None, mode=None, max_materials=None):
+        """Capture a read-only snapshot, optionally converting its storage mode."""
         self._require_active()
-        materials = self._materials
-        return VxbScene(self._fields, materials + materials[1:], (32, 8), self._roots, camera)
+        rows = self.material_table.rows if self.material_table is not None else None
+        scene = VxbScene(self.fields, None if rows is None else rows + rows[1:],
+                         (32, 8), self._roots, camera)
+        if mode is None and max_materials is None:
+            return scene
+        return next(_vxb_scenes((scene,), mode, max_materials))
+
+
+def _direct_brick(rows):
+    return rows[0] if all(row == rows[0] for row in rows) else rows
+
+
+def _remap_scene(scene, palette, remap, air):
+    roots = {}
+    for root, children in scene.bricks.items():
+        mapped = {slot: remap(brick) for slot, brick in children.items()}
+        occupied = {slot: brick for slot, brick in mapped.items() if brick != air}
+        if occupied:
+            roots[root] = occupied
+    return replace(scene, materials=palette, bricks=roots)
+
+
+def _vxb_scenes(scenes, mode, max_materials):
+    """Convert sparse canvas snapshots, using one palette for indexed output."""
+    scenes = iter(scenes)
+    first = next(scenes)
+    scenes = chain((first,), scenes)
+    source_mode = "direct" if first.materials is None else "indexed"
+    mode = source_mode if mode is None else mode
+    if mode not in ("direct", "indexed"):
+        raise ValueError("VXB mode must be direct or indexed")
+    if max_materials is not None and (mode != "indexed" or source_mode != "direct"
+            or not isinstance(max_materials, Integral) or isinstance(max_materials, bool) or max_materials < 1):
+        raise ValueError("max_materials must be positive and requires direct-to-indexed export")
+    if mode == source_mode:
+        yield from scenes
+        return
+    air = tuple(False if field.type == "bool" else 0 for field in first.fields)
+    if mode == "direct":
+        palette = (air, *first.materials[1:])
+
+        def decode(brick):
+            if isinstance(brick, Integral):
+                return palette[brick]
+            return _direct_brick(tuple(palette[index] for index in brick))
+
+        for scene in scenes:
+            yield _remap_scene(scene, None, decode, air)
+        return
+
+    scenes = list(scenes)
+    frequencies = Counter()
+    for scene in scenes:
+        for children in scene.bricks.values():
+            for brick in children.values():
+                if isinstance(brick[0], tuple):
+                    frequencies.update(brick)
+                else:
+                    frequencies[brick] += 512
+    frequencies.pop(air, None)
+    rows = tuple(frequencies)
+    if max_materials is not None and len(rows) > max_materials:
+        if any(field.type != "f32" for field in first.fields):
+            raise ValueError("Clustering requires floating-point channels")
+        centers, labels = cluster_materials(rows, tuple(frequencies.values()), max_materials)
+        palette = tuple(map(tuple, centers.astype(np.float32).tolist()))
+        indices = {row: int(label) + 1 for row, label in zip(rows, labels)}
+    else:
+        palette = rows
+        indices = {row: index for index, row in enumerate(rows, 1)}
+    indices[air] = 0
+
+    def encode(brick):
+        if not isinstance(brick[0], tuple):
+            return indices[brick]
+        values = tuple(indices[row] for row in brick)
+        return values[0] if min(values) == max(values) else values
+
+    for scene in scenes:
+        yield _remap_scene(scene, (air, *palette), encode, 0)
 
 
 @ti.data_oriented
