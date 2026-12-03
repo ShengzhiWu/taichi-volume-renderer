@@ -51,7 +51,7 @@ The importer loads one nonnegative `FloatGrid` with zero background and uniform 
 
 VDB readers typically rely on the OpenVDB library. A general reader needs to handle several grid types, file versions, and compression options, which makes a standalone decoder more involved. We developed VXB (`.vxb`) so developers can write a decoder for their own language or runtime from a short byte-level specification.
 
-A VXB file stores a static Z-up world grid or a sequence of frames on that grid. Frames share the material schema and brick hierarchy. Animation frames after the first store sparse changes, and each top-level payload uses standard Deflate. VXB supports uniform bricks and a choice of indexed or direct material values. The reference codec uses only the Python standard library. See the [VXB format overview](docs/vxb.md) and [VXB v2 binary specification](docs/vxb-v2.md).
+A VXB file stores a static Z-up world grid or a sequence of frames on that grid. Frames share the material schema and brick hierarchy. Animation frames after the first store sparse changes, and each top-level payload uses standard Deflate. VXB supports uniform bricks and a choice of indexed or direct material values. The library provides a Python reference codec. See the [VXB format overview](docs/vxb.md) and [VXB v2 binary specification](docs/vxb-v2.md).
 
 Open a VXB scene with the sparse viewer.
 
@@ -74,7 +74,7 @@ scene = VxbScene(
 save_vxb("world.vxb", scene)
 ```
 
-To simplify hidden material variation before saving, call `merge_hidden_materials(scene, target_materials)` from `taichi_volume_renderer.vxb_optimize`. Pass palette indices or direct material rows. The function estimates transmission from the selected region's boundary using its voxel densities. Below `transmission_threshold=0.01`, it replaces selected voxels with the most common hidden material and merges uniform bricks. Pass `enabled=False` to preserve the original scene.
+For scenes with solid, opaque objects made of multiple materials, `merge_hidden_materials(scene, target_materials)` can substantially reduce VXB file size by simplifying hidden interiors before saving. Import it from `taichi_volume_renderer.vxb_optimize` and pass the target palette indices or direct material rows. The function estimates transmission from the selected region's boundary using voxel densities, replaces selected voxels below the default threshold of `0.01` with the most common hidden material, and collapses fully hidden regions into uniform bricks. Pass the returned scene to `save_vxb()`.
 
 #### Limestone fountain example
 
