@@ -208,6 +208,12 @@ The animation inherits the initial canvas's mode. `append_frame(canvas)` accepts
 
 `ComputedAnimation` keeps the initial canvas and the changes in memory. Use `VxbStreamAnimation(canvas, path)` as a context manager to write each committed frame as it is completed. Exiting normally commits the last frame and finalizes the file. `IteratorAnimation` accepts a custom source of frame changes for sequential playback.
 
+The [glass brush cube example](examples/glass_brush/paint_cube_animation.py) draws a cube's edges and face diagonals into a single 200-frame VXB animation. Run it from the repository root and pass an output directory. The optional JPEG render uses Taichi CUDA and Pillow.
+
+```sh
+python -m examples.glass_brush.paint_cube_animation "path/to/output" --generate-only
+```
+
 ### Lighting
 
 The Python API defaults to point lighting. To use a directional light, pass the direction toward the source and its RGB intensity. For example, `directional_light=((0, 0, 1), (8, 8, 8))` gives white light from above. Set `ambient_light=(R, G, B)` to add unshadowed light. Its default is `(0, 0, 0)`.
