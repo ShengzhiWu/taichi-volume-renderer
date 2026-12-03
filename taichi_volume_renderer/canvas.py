@@ -1,15 +1,14 @@
 from collections import Counter
 from copy import copy
 from dataclasses import replace
-from io import BytesIO
 from itertools import chain, product
 from numbers import Integral
 
 import numpy as np
 import taichi as ti
 from .math import compute_covariance_inv, rotation_matrix_to_quaternion, rotation_quaternion_to_matrix, quaternion_multiply
-from .materials import MaterialTable, cluster_materials
-from .vxb import VxbScene, _material_layout, _pack_row, _read_row
+from .materials import MaterialTable, cluster_materials, normalize_material_row, validate_material_fields
+from .vxb import VxbScene
 
 def construct_frame(x, y=None):
     x /= np.linalg.norm(x)
@@ -632,7 +631,7 @@ class SparseCanvas:
             raise ValueError("Provide a material table for indexed mode or fields for direct mode")
         self._mode = mode
         self._material_table = material_table
-        self._row_format = (self._fields, _material_layout(self._fields)[1])
+        validate_material_fields(self._fields)
         self._roots = {}
         self._changes = None
 
@@ -671,8 +670,7 @@ class SparseCanvas:
                     or not 0 <= material < len(self.material_table.rows)):
                 raise ValueError("Material index is outside the palette")
             return int(material)
-        row = tuple(value.item() if isinstance(value, np.generic) else value for value in material)
-        return _read_row(BytesIO(_pack_row(row, *self._row_format)), *self._row_format)
+        return normalize_material_row(material, self.fields)
 
     @staticmethod
     def _leaf_slot(x, y, z):

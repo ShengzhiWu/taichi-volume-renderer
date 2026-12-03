@@ -1,7 +1,8 @@
 """Material tables and utilities for clustering numerical properties."""
 
 from dataclasses import dataclass
-from numbers import Integral
+from math import isfinite
+from numbers import Integral, Real
 
 import numpy as np
 
@@ -12,6 +13,42 @@ class MaterialField:
 
     name: str
     type: str
+
+
+def validate_material_fields(fields):
+    names = set()
+    for field in fields:
+        if not isinstance(field.name, str) or not field.name or field.name in names:
+            raise ValueError("Material field names must be nonempty and unique")
+        if field.type not in ("f32", "i32", "bool"):
+            raise ValueError(f"Unknown material field type: {field.type}")
+        names.add(field.name)
+
+
+def validate_material_row(row, fields):
+    if not hasattr(row, "__len__") or len(row) != len(fields):
+        raise ValueError("Material row does not match the schema")
+    for field, value in zip(fields, row):
+        if field.type == "bool":
+            valid = isinstance(value, bool)
+        elif field.type == "i32":
+            valid = isinstance(value, Integral) and not isinstance(value, bool) and -2**31 <= value < 2**31
+        else:
+            valid = isinstance(value, Real) and not isinstance(value, bool) and isfinite(value)
+        if not valid:
+            raise ValueError(f"Invalid value for material field {field.name}")
+
+
+def normalize_material_row(row, fields):
+    """Convert a row to its declared in-memory channel types."""
+    row = tuple(value.item() if isinstance(value, np.generic) else value for value in row)
+    validate_material_row(row, fields)
+    with np.errstate(over="ignore"):
+        values = tuple(float(np.float32(value)) if field.type == "f32" else value
+                       for field, value in zip(fields, row))
+    if any(field.type == "f32" and not isfinite(value) for field, value in zip(fields, values)):
+        raise ValueError("Material f32 values must be finite")
+    return values
 
 
 @dataclass(frozen=True, init=False)

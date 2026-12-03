@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from io import BytesIO
 import math
-from numbers import Integral, Real
+from numbers import Integral
 import os
 from pathlib import Path
 import struct
@@ -14,7 +14,7 @@ import tempfile
 from typing import Dict, Iterator, Tuple, Union
 import zlib
 
-from .materials import MaterialField
+from .materials import MaterialField, validate_material_fields, validate_material_row
 
 
 _HEADER = struct.Struct("<4sHBBIHId")
@@ -94,15 +94,12 @@ def _check_camera(values):
 
 
 def _material_layout(fields):
-    names = set()
+    validate_material_fields(fields)
     codes, descriptors = [], []
     for field in fields:
         name = field.name.encode("utf-8")
-        if not 1 <= len(name) <= 65535 or name in names:
-            raise ValueError("VXB material field names must be nonempty and unique")
-        if field.type not in _FIELD_TYPES:
-            raise ValueError(f"Unknown VXB material field type: {field.type}")
-        names.add(name)
+        if len(name) > 65535:
+            raise ValueError("VXB material field name exceeds the format limit")
         tag, code = _FIELD_TYPES[field.type]
         descriptors.append(struct.pack("<HB", len(name), tag) + name)
         codes.append(code)
@@ -110,17 +107,7 @@ def _material_layout(fields):
 
 
 def _pack_row(row, fields, layout):
-    if not hasattr(row, "__len__") or len(row) != len(fields):
-        raise ValueError("VXB material row does not match the schema")
-    for field, value in zip(fields, row):
-        if field.type == "bool":
-            valid = isinstance(value, bool)
-        elif field.type == "i32":
-            valid = isinstance(value, Integral) and not isinstance(value, bool)
-        else:
-            valid = isinstance(value, Real) and not isinstance(value, bool) and math.isfinite(value)
-        if not valid:
-            raise ValueError(f"Invalid value for VXB material field {field.name}")
+    validate_material_row(row, fields)
     return layout.pack(*row)
 
 
