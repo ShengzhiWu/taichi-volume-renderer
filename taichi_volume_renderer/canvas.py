@@ -1,14 +1,11 @@
-from collections import Counter
 from copy import copy
-from dataclasses import replace
-from itertools import chain, product
+from itertools import product
 from numbers import Integral
 
 import numpy as np
 import taichi as ti
 from .math import compute_covariance_inv, rotation_matrix_to_quaternion, rotation_quaternion_to_matrix, quaternion_multiply
-from .materials import MaterialTable, cluster_materials, normalize_material_row, validate_material_fields
-from .vxb import VxbScene
+from .materials import MaterialTable, collapse_material_rows, normalize_material_row, validate_material_fields
 
 def construct_frame(x, y=None):
     x /= np.linalg.norm(x)
@@ -678,7 +675,7 @@ class SparseCanvas:
 
     def _encode(self, voxels):
         if self.mode == "direct":
-            brick = _direct_brick(tuple(map(tuple, voxels.reshape(-1, len(self.fields)).tolist())))
+            brick = collapse_material_rows(tuple(map(tuple, voxels.reshape(-1, len(self.fields)).tolist())))
             return None if brick == self._air else brick
         if not voxels.any():
             return None
@@ -770,89 +767,17 @@ class SparseCanvas:
         if self._changes is not None:
             self._changes.update(((root, slot), values) for root, slot, values in updates)
 
+    @property
+    def bricks(self):
+        """Return the current sparse bricks. Treat the mapping as read-only."""
+        self._require_active()
+        return self._roots
+
     def to_vxb_scene(self, *, camera=None, mode=None, max_materials=None):
         """Capture a read-only snapshot, optionally converting its storage mode."""
-        self._require_active()
-        rows = self.material_table.rows if self.material_table is not None else None
-        scene = VxbScene(self.fields, None if rows is None else rows + rows[1:],
-                         (32, 8), self._roots, camera)
-        if mode is None and max_materials is None:
-            return scene
-        return next(_vxb_scenes((scene,), mode, max_materials))
+        from .vxb_scene import export_canvas
 
-
-def _direct_brick(rows):
-    return rows[0] if all(row == rows[0] for row in rows) else rows
-
-
-def _remap_scene(scene, palette, remap, air):
-    roots = {}
-    for root, children in scene.bricks.items():
-        mapped = {slot: remap(brick) for slot, brick in children.items()}
-        occupied = {slot: brick for slot, brick in mapped.items() if brick != air}
-        if occupied:
-            roots[root] = occupied
-    return replace(scene, materials=palette, bricks=roots)
-
-
-def _vxb_scenes(scenes, mode, max_materials):
-    """Convert sparse canvas snapshots, using one palette for indexed output."""
-    scenes = iter(scenes)
-    first = next(scenes)
-    scenes = chain((first,), scenes)
-    source_mode = "direct" if first.materials is None else "indexed"
-    mode = source_mode if mode is None else mode
-    if mode not in ("direct", "indexed"):
-        raise ValueError("VXB mode must be direct or indexed")
-    if max_materials is not None and (mode != "indexed" or source_mode != "direct"
-            or not isinstance(max_materials, Integral) or isinstance(max_materials, bool) or max_materials < 1):
-        raise ValueError("max_materials must be positive and requires direct-to-indexed export")
-    if mode == source_mode:
-        yield from scenes
-        return
-    air = tuple(False if field.type == "bool" else 0 for field in first.fields)
-    if mode == "direct":
-        palette = (air, *first.materials[1:])
-
-        def decode(brick):
-            if isinstance(brick, Integral):
-                return palette[brick]
-            return _direct_brick(tuple(palette[index] for index in brick))
-
-        for scene in scenes:
-            yield _remap_scene(scene, None, decode, air)
-        return
-
-    scenes = list(scenes)
-    frequencies = Counter()
-    for scene in scenes:
-        for children in scene.bricks.values():
-            for brick in children.values():
-                if isinstance(brick[0], tuple):
-                    frequencies.update(brick)
-                else:
-                    frequencies[brick] += 512
-    frequencies.pop(air, None)
-    rows = tuple(frequencies)
-    if max_materials is not None and len(rows) > max_materials:
-        if any(field.type != "f32" for field in first.fields):
-            raise ValueError("Clustering requires floating-point channels")
-        centers, labels = cluster_materials(rows, tuple(frequencies.values()), max_materials)
-        palette = tuple(map(tuple, centers.astype(np.float32).tolist()))
-        indices = {row: int(label) + 1 for row, label in zip(rows, labels)}
-    else:
-        palette = rows
-        indices = {row: index for index, row in enumerate(rows, 1)}
-    indices[air] = 0
-
-    def encode(brick):
-        if not isinstance(brick[0], tuple):
-            return indices[brick]
-        values = tuple(indices[row] for row in brick)
-        return values[0] if min(values) == max(values) else values
-
-    for scene in scenes:
-        yield _remap_scene(scene, (air, *palette), encode, 0)
+        return export_canvas(self, camera=camera, mode=mode, max_materials=max_materials)
 
 
 @ti.data_oriented

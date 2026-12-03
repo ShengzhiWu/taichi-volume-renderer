@@ -1,14 +1,17 @@
-"""Load native VXB brick hierarchies into renderer buffers."""
+"""Adapt VXB scenes to renderer buffers and sparse canvases to VXB scenes."""
 
+from collections import Counter
 from dataclasses import replace
-from itertools import islice
+from itertools import chain, islice
+from numbers import Integral
 from operator import index
 
 import numpy as np
 
+from .materials import cluster_materials, collapse_material_rows
 from .math import rotation_quaternion_to_matrix
 from .sparse_data import BrickHierarchy, Entity, SparseVolumeData
-from .vxb import _open_vxb, _read_exact, open_vxb_animation
+from .vxb import VxbScene, _open_vxb, _read_exact, open_vxb_animation
 
 
 _NORMAL_FIELDS = ("normal_x", "normal_y", "normal_z")
@@ -261,3 +264,82 @@ def _build_volume(fields, materials, sizes, camera, read_roots, density, *, pack
         rotation[:, 2] *= -1  # The renderer's saved pose stores its forward vector in column 2.
         data.player_pose = (np.asarray(camera.position), rotation)
     return data, palette, indices, normals, emission
+
+
+def export_canvas(canvas, *, camera=None, mode=None, max_materials=None):
+    rows = canvas.material_table.rows if canvas.material_table is not None else None
+    scene = VxbScene(canvas.fields, None if rows is None else rows + rows[1:],
+                     (32, 8), canvas.bricks, camera)
+    if mode is None and max_materials is None:
+        return scene
+    return next(convert_vxb_scenes((scene,), mode, max_materials))
+
+
+def _remap_scene(scene, palette, remap, air):
+    roots = {}
+    for root, children in scene.bricks.items():
+        mapped = {slot: remap(brick) for slot, brick in children.items()}
+        occupied = {slot: brick for slot, brick in mapped.items() if brick != air}
+        if occupied:
+            roots[root] = occupied
+    return replace(scene, materials=palette, bricks=roots)
+
+
+def convert_vxb_scenes(scenes, mode, max_materials):
+    """Convert sparse canvas snapshots, using one palette for indexed output."""
+    scenes = iter(scenes)
+    first = next(scenes)
+    scenes = chain((first,), scenes)
+    source_mode = "direct" if first.materials is None else "indexed"
+    mode = source_mode if mode is None else mode
+    if mode not in ("direct", "indexed"):
+        raise ValueError("VXB mode must be direct or indexed")
+    if max_materials is not None and (mode != "indexed" or source_mode != "direct"
+            or not isinstance(max_materials, Integral) or isinstance(max_materials, bool) or max_materials < 1):
+        raise ValueError("max_materials must be positive and requires direct-to-indexed export")
+    if mode == source_mode:
+        yield from scenes
+        return
+    air = tuple(False if field.type == "bool" else 0 for field in first.fields)
+    if mode == "direct":
+        palette = (air, *first.materials[1:])
+
+        def decode(brick):
+            if isinstance(brick, Integral):
+                return palette[brick]
+            return collapse_material_rows(tuple(palette[index] for index in brick))
+
+        for scene in scenes:
+            yield _remap_scene(scene, None, decode, air)
+        return
+
+    scenes = list(scenes)
+    frequencies = Counter()
+    for scene in scenes:
+        for children in scene.bricks.values():
+            for brick in children.values():
+                if isinstance(brick[0], tuple):
+                    frequencies.update(brick)
+                else:
+                    frequencies[brick] += 512
+    frequencies.pop(air, None)
+    rows = tuple(frequencies)
+    if max_materials is not None and len(rows) > max_materials:
+        if any(field.type != "f32" for field in first.fields):
+            raise ValueError("Clustering requires floating-point channels")
+        centers, labels = cluster_materials(rows, tuple(frequencies.values()), max_materials)
+        palette = tuple(map(tuple, centers.astype(np.float32).tolist()))
+        indices = {row: int(label) + 1 for row, label in zip(rows, labels)}
+    else:
+        palette = rows
+        indices = {row: index for index, row in enumerate(rows, 1)}
+    indices[air] = 0
+
+    def encode(brick):
+        if not isinstance(brick[0], tuple):
+            return indices[brick]
+        values = tuple(indices[row] for row in brick)
+        return values[0] if min(values) == max(values) else values
+
+    for scene in scenes:
+        yield _remap_scene(scene, (air, *palette), encode, 0)

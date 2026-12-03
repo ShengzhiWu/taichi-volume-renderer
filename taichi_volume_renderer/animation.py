@@ -7,8 +7,9 @@ from pathlib import Path
 
 import numpy as np
 
-from .canvas import SparseCanvas, _vxb_scenes
+from .canvas import SparseCanvas
 from .vxb import _vxb_writer, open_vxb_animation, save_vxb
+from .vxb_scene import convert_vxb_scenes
 
 
 class CanvasAnimation(ABC):
@@ -35,7 +36,7 @@ class CanvasAnimation(ABC):
     def save_vxb(self, path, *, camera=None, fps=24., mode=None, max_materials=None):
         """Export the animation, optionally converting its storage mode."""
         frames = (frame.to_vxb_scene(camera=camera) for frame in self)
-        scenes = _vxb_scenes(frames, mode, max_materials)
+        scenes = convert_vxb_scenes(frames, mode, max_materials)
         save_vxb(path, next(scenes), frames=(scene.bricks for scene in scenes), fps=fps)
 
     def _expand(self, frames):
