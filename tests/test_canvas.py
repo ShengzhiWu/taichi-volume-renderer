@@ -1,8 +1,7 @@
 import unittest
 
 from taichi_volume_renderer.canvas import SparseCanvas
-from taichi_volume_renderer.materials import MaterialTable
-from taichi_volume_renderer.vxb import MaterialField
+from taichi_volume_renderer.materials import MaterialField, MaterialTable
 
 
 class SparseCanvasTest(unittest.TestCase):

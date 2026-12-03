@@ -6,11 +6,19 @@ from numbers import Integral
 import numpy as np
 
 
+@dataclass(frozen=True)
+class MaterialField:
+    """The name and type of a material property."""
+
+    name: str
+    type: str
+
+
 @dataclass(frozen=True, init=False)
 class MaterialTable:
     """An immutable palette shared by indexed canvases. Row zero is air."""
 
-    fields: tuple
+    fields: tuple[MaterialField, ...]
     rows: tuple
 
     def __init__(self, fields, rows):

@@ -62,7 +62,8 @@ python -m examples.sparse_smoke "path/to/world.vxb" --camera saved
 To save a scene, build a `VxbScene` and pass it to `save_vxb()`. This example writes one uniform 8³ brick at the origin. Material index `0` is reserved for air.
 
 ```python
-from taichi_volume_renderer.vxb import MaterialField, VxbScene, save_vxb
+from taichi_volume_renderer.materials import MaterialField
+from taichi_volume_renderer.vxb import VxbScene, save_vxb
 
 scene = VxbScene(
     fields=(MaterialField("density", "f32"),),
@@ -175,8 +176,7 @@ The sparse canvas allocates bricks wherever you paint. Choose indexed mode for a
 
 ```python
 from taichi_volume_renderer.canvas import SparseCanvas
-from taichi_volume_renderer.materials import MaterialTable
-from taichi_volume_renderer.vxb import MaterialField
+from taichi_volume_renderer.materials import MaterialField, MaterialTable
 
 fields = [MaterialField("density", "f32")]  # One column of 32-bit float densities
 materials = [(0.0,), (1.0,), (0.1,)]  # Rows 0, 1, and 2. Use row 0 (air) to erase

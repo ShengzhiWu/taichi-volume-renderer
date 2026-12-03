@@ -8,9 +8,9 @@ import numpy as np
 from threadpoolctl import threadpool_limits
 
 from taichi_volume_renderer.cxw import packed_color_materials
-from taichi_volume_renderer.materials import cluster_materials
+from taichi_volume_renderer.materials import MaterialField, cluster_materials
 from taichi_volume_renderer.math import rotation_matrix_to_quaternion, rotation_quaternion_to_matrix
-from taichi_volume_renderer.vxb import CameraPose, MaterialField, VxbScene, merge_uniform_children, save_vxb
+from taichi_volume_renderer.vxb import CameraPose, VxbScene, merge_uniform_children, save_vxb
 from taichi_volume_renderer.vxb_optimize import merge_hidden_materials
 
 from .water_particles import DRAIN_OFFSET, simulate_water

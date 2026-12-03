@@ -10,10 +10,11 @@ import taichi as ti
 from taichi_volume_renderer import DisplayWindow
 from taichi_volume_renderer.caustics import _find_refraction, _spectral_rgb, _trace
 from taichi_volume_renderer._ground import _thicken_ground
+from taichi_volume_renderer.materials import MaterialField
 from taichi_volume_renderer.sparse_data import Entity, SparseVolumeData, index_brick_values
 from taichi_volume_renderer.sparse_smoke import SparseSmokeScene
 from taichi_volume_renderer.vdb import _density_bricks
-from taichi_volume_renderer.vxb import CameraPose, MaterialField, VxbScene, save_vxb
+from taichi_volume_renderer.vxb import CameraPose, VxbScene, save_vxb
 from taichi_volume_renderer.vxb_scene import load_vxb_volume
 
 

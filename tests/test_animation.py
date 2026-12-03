@@ -6,8 +6,8 @@ import numpy as np
 
 from taichi_volume_renderer.animation import CanvasAnimation, ComputedAnimation, IteratorAnimation, VxbStreamAnimation
 from taichi_volume_renderer.canvas import SparseCanvas
-from taichi_volume_renderer.materials import MaterialTable
-from taichi_volume_renderer.vxb import MaterialField, open_vxb_animation
+from taichi_volume_renderer.materials import MaterialField, MaterialTable
+from taichi_volume_renderer.vxb import open_vxb_animation
 
 
 def make_canvas(table=None):

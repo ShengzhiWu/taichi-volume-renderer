@@ -1,6 +1,7 @@
 import unittest
 
-from taichi_volume_renderer.vxb import MaterialField, VxbScene
+from taichi_volume_renderer.materials import MaterialField
+from taichi_volume_renderer.vxb import VxbScene
 from taichi_volume_renderer.vxb_optimize import merge_hidden_materials
 
 

@@ -1,6 +1,6 @@
 # VXB sparse voxel scenes
 
-VXB (`.vxb`) is the sparse voxel scene format developed for taichi-volume-renderer. A VXB file contains a static Z-up world grid or an animation on that grid, with a shared material schema, brick hierarchy, and optional initial camera pose. The format has a byte-level specification and a standalone Python codec that uses only the standard library. See the [VXB v2 specification](vxb-v2.md) and [reference codec](../taichi_volume_renderer/vxb.py).
+VXB (`.vxb`) is the sparse voxel scene format developed for taichi-volume-renderer. A VXB file contains a static Z-up world grid or an animation on that grid, with a shared material schema, brick hierarchy, and optional initial camera pose. The library provides a [Python codec](../taichi_volume_renderer/vxb.py), and the [VXB v2 specification](vxb-v2.md) describes the byte-level layout.
 
 ## Material storage
 

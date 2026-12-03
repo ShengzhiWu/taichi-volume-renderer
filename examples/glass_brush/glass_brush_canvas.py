@@ -11,8 +11,8 @@ import numpy as np
 
 from taichi_volume_renderer.animation import IteratorAnimation
 from taichi_volume_renderer.canvas import SparseCanvas
-from taichi_volume_renderer.materials import MaterialTable
-from taichi_volume_renderer.vxb import CameraPose, MaterialField, open_vxb_animation, save_vxb
+from taichi_volume_renderer.materials import MaterialField, MaterialTable
+from taichi_volume_renderer.vxb import CameraPose, open_vxb_animation, save_vxb
 
 
 DIRECTORY = Path(__file__).resolve().parent

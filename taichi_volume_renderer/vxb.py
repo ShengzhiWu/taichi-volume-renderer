@@ -1,4 +1,4 @@
-"""Read and write VXB sparse voxel sequences using the Python standard library."""
+"""Read and write VXB sparse voxel sequences."""
 
 from __future__ import annotations
 
@@ -13,6 +13,8 @@ import struct
 import tempfile
 from typing import Dict, Iterator, Tuple, Union
 import zlib
+
+from .materials import MaterialField
 
 
 _HEADER = struct.Struct("<4sHBBIHId")
@@ -31,12 +33,6 @@ _LEAF_VOXELS = 512
 MaterialRow = Tuple[Union[float, int, bool], ...]
 # Uniform bricks hold one value, mixed bricks hold 512, and branches map child slots.
 Brick = Union[int, MaterialRow, Tuple[MaterialRow, ...], Dict[int, "Brick"]]
-
-
-@dataclass(frozen=True)
-class MaterialField:
-    name: str
-    type: str
 
 
 @dataclass(frozen=True)

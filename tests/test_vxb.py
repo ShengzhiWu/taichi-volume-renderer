@@ -1,18 +1,12 @@
-import importlib.util
 from pathlib import Path
 import struct
-import sys
 import tempfile
 import unittest
 import zlib
 
+from taichi_volume_renderer import vxb
+from taichi_volume_renderer.materials import MaterialField
 
-# Load the same single-file codec a standalone consumer would use.
-_CODEC_PATH = Path(__file__).resolve().parents[1] / "taichi_volume_renderer" / "vxb.py"
-_SPEC = importlib.util.spec_from_file_location("vxb", _CODEC_PATH)
-vxb = importlib.util.module_from_spec(_SPEC)
-sys.modules[_SPEC.name] = vxb
-_SPEC.loader.exec_module(vxb)
 _FIXTURE = Path(__file__).with_name("fixtures") / "vxb-v2.vxb"
 
 
@@ -21,7 +15,7 @@ class VxbTest(unittest.TestCase):
         scene = vxb.load_vxb(_FIXTURE)
         self.assertEqual(scene.brick_sizes, (128, 32, 8))
         self.assertEqual(scene.camera, vxb.CameraPose((1.25, -2., 3.), (0., 0., 0., 1.)))
-        self.assertEqual(scene.fields[-1], vxb.MaterialField("\u6807\u8bb0", "i32"))
+        self.assertEqual(scene.fields[-1], MaterialField("\u6807\u8bb0", "i32"))
         self.assertEqual(scene.materials[2], (.25, .5, .75, .125, 1.25, True, 12))
         self.assertIs(scene.materials[4][5], False)
         self.assertEqual(scene.bricks, {
@@ -34,7 +28,7 @@ class VxbTest(unittest.TestCase):
             self.assertEqual(vxb.load_vxb(path), scene)
 
     def test_variable_index_width_and_no_camera(self):
-        fields = (vxb.MaterialField("density", "f32"),)
+        fields = (MaterialField("density", "f32"),)
         materials = ((0.,),) + ((.125,),) * 299
         scene = vxb.VxbScene(fields, materials, (128, 8), {
             (1, -1, 0): {4095: (0, 8, 299, 256) * 128},
@@ -49,7 +43,7 @@ class VxbTest(unittest.TestCase):
                 vxb.load_vxb(path)
 
     def test_air_only_and_failed_replacement(self):
-        fields = (vxb.MaterialField("density", "f32"),)
+        fields = (MaterialField("density", "f32"),)
         scene = vxb.VxbScene(fields, ((0.,),), (8,), {})
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "empty.vxb"
@@ -61,7 +55,7 @@ class VxbTest(unittest.TestCase):
             self.assertEqual(vxb.load_vxb(path), scene)
 
     def test_direct_material_rows_without_a_table(self):
-        fields = tuple(vxb.MaterialField(name, kind) for name, kind in (
+        fields = tuple(MaterialField(name, kind) for name, kind in (
             ("density", "f32"), ("use_voxel_face_normal", "bool"), ("region", "i32"),
         ))
         uniform = (.25, True, -2)
@@ -88,7 +82,7 @@ class VxbTest(unittest.TestCase):
                              + b"".join(struct.pack("<fBi", *row) for row in rows))
 
     def test_animation_brick_transitions(self):
-        fields = (vxb.MaterialField("density", "f32"),)
+        fields = (MaterialField("density", "f32"),)
         root, retained = (0, 0, 0), (1, 0, 0)
         for materials, air, stone, water in (
             (((0.,), (.25,), (.5,)), 0, 1, 2),

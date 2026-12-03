@@ -7,7 +7,8 @@ import numpy as np
 
 from taichi_volume_renderer.cxw import load_cxw, packed_color_materials
 from taichi_volume_renderer.math import rotation_matrix_to_quaternion
-from taichi_volume_renderer.vxb import CameraPose, MaterialField, VxbScene, save_vxb
+from taichi_volume_renderer.materials import MaterialField
+from taichi_volume_renderer.vxb import CameraPose, VxbScene, save_vxb
 
 
 def to_vxb(data):
