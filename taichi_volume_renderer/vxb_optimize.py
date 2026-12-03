@@ -29,14 +29,14 @@ def _tile_transmission(coord, exits, size):
     return maximum_filter(padded, size=3)[1:-1, 1:-1, 1:-1]
 
 
-def merge_hidden_materials(
+def optimize_hidden_regions(
     scene: VxbScene, target_materials, *, enabled=True, transmission_threshold=0.01,
     default_density=0.22,
 ) -> VxbScene:
     """Unify hidden target voxels and collapse only fully hidden bricks.
 
-    Supply palette indices for an indexed scene or material rows for a direct
-    scene. Space outside the target materials admits full light, including at
+    Supply one or more palette indices for an indexed scene or material rows
+    for a direct scene. Space outside the target materials admits full light, including at
     internal cavities. The estimate propagates the strongest transmission
     through 26 neighbors with a unit voxel step, using 1 - density per step
     (clamped to [0, 1]). A voxel's own density does not hide its surface.
@@ -62,7 +62,7 @@ def merge_hidden_materials(
                for row in targets):
             raise ValueError("Target materials must be non-air VXB material rows")
         rows = targets
-    if len(targets) < 2:
+    if not targets:
         return scene
 
     density_column = next((i for i, field in enumerate(scene.fields) if field.name == "density"), None)
@@ -151,55 +151,55 @@ def merge_hidden_materials(
         return scene
     winner = int(counts.argmax())
     representative = targets[winner - 1]
-    changed_tiles = {coord for coord, mask in hidden.items() if (mask & (tiles[coord] != winner)).any()}
-    if not changed_tiles:
-        return scene
-
-    changed_bricks = {
-        size: {tuple(axis * tile_size // size for axis in coord) for coord in changed_tiles}
+    candidate_bricks = {
+        size: {tuple(axis * tile_size // size for axis in coord) for coord in hidden}
         for size in sizes if size > tile_size
     }
     fully_hidden_tiles = {coord for coord, mask in hidden.items() if mask.all()}
 
     def replace_brick(brick, origin, level):
+        is_uniform = not isinstance(brick, dict) and uniform(brick)
+        if is_uniform and (brick == representative or brick not in ids):
+            return brick
         size = sizes[level]
         if size > tile_size:
-            if tuple(axis // size for axis in origin) not in changed_bricks[size]:
+            if tuple(axis // size for axis in origin) not in candidate_bricks[size]:
                 return brick
             ranges = (range(axis // tile_size, (axis + size) // tile_size) for axis in origin)
             if all(coord in fully_hidden_tiles for coord in product(*ranges)):
                 return representative
         else:
             coord = tuple(axis // tile_size for axis in origin)
-            if coord not in changed_tiles:
+            if coord not in hidden:
                 return brick
             region = tuple(slice(axis % tile_size, axis % tile_size + size) for axis in origin)
             mask = hidden[coord][region]
             if mask.all():
                 return representative
-            mask = mask & (tiles[coord][region] != winner)
             if not mask.any():
                 return brick
-        if not isinstance(brick, dict) and uniform(brick) and brick not in ids:
-            return brick
         if level == len(sizes) - 1:
-            values = [brick] * 512 if uniform(brick) else list(brick)
-            for index in np.flatnonzero(mask):
+            changed = np.flatnonzero(mask & (tiles[coord][region] != winner))
+            if not changed.size:
+                return brick
+            values = [brick] * 512 if is_uniform else list(brick)
+            for index in changed:
                 values[index] = representative
             return tuple(values)
         child_size = sizes[level + 1]
         ratio = size // child_size
         children = brick if isinstance(brick, dict) else dict.fromkeys(range(ratio**3), brick)
-        return {
+        updated = {
             slot: replace_brick(child, _child_origin(origin, slot, ratio, child_size), level + 1)
             for slot, child in children.items()
         }
+        return brick if all(updated[slot] is child for slot, child in children.items()) else updated
 
-    result = replace(scene, bricks={
+    bricks = {
         coord: replace_brick(brick, tuple(axis * sizes[0] for axis in reversed(coord)), 0)
         for coord, brick in scene.bricks.items()
-    })
+    }
     finished = perf_counter()
     print(f"Hidden materials: replace and merge bricks {finished - classified:.2f} s "
           f"(total {finished - started:.2f} s)", flush=True)
-    return result
+    return scene if all(bricks[coord] is brick for coord, brick in scene.bricks.items()) else replace(scene, bricks=bricks)

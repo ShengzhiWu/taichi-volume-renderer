@@ -74,7 +74,7 @@ scene = VxbScene(
 save_vxb("world.vxb", scene)
 ```
 
-For scenes with solid, opaque objects made of multiple materials, `merge_hidden_materials(scene, target_materials)` can substantially reduce VXB file size by simplifying hidden interiors before saving. Import it from `taichi_volume_renderer.vxb_optimize` and pass the target palette indices or direct material rows. The function estimates transmission from the selected region's boundary using voxel densities, replaces selected voxels below the default threshold of `0.01` with the most common hidden material, and collapses fully hidden regions into uniform bricks. Pass the returned scene to `save_vxb()`.
+For scenes with solid, opaque objects, `optimize_hidden_regions(scene, target_materials)` can substantially reduce VXB file size by simplifying hidden interiors before saving. Import it from `taichi_volume_renderer.vxb_optimize` and pass one or more target palette indices or direct material rows. The function estimates transmission from the selected region's boundary using voxel densities, replaces selected voxels below the default threshold of `0.01` with the most common hidden material, and collapses fully hidden regions into uniform bricks. Pass the returned scene to `save_vxb()`.
 
 #### Limestone fountain example
 

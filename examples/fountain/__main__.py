@@ -11,7 +11,7 @@ from taichi_volume_renderer.cxw import packed_color_materials
 from taichi_volume_renderer.materials import MaterialField, cluster_materials
 from taichi_volume_renderer.math import rotation_matrix_to_quaternion, rotation_quaternion_to_matrix
 from taichi_volume_renderer.vxb import CameraPose, VxbScene, save_vxb
-from taichi_volume_renderer.vxb_optimize import merge_hidden_materials
+from taichi_volume_renderer.vxb_optimize import optimize_hidden_regions
 
 from .water_particles import DRAIN_OFFSET, simulate_water
 from .wave_field import hash01, value_noise, water_wave
@@ -177,7 +177,7 @@ def generate(path, *, resolution=DEFAULT_RESOLUTION, merge_hidden=True):
     scene = VxbScene(fields, tuple(materials), (128, 32, 8), roots, _camera(scale, center))
     stone_materials = [index for index, code in enumerate(codes) if code & 0x8000 and code != FOAM_CODE]
     del world
-    scene = merge_hidden_materials(scene, stone_materials, enabled=merge_hidden)
+    scene = optimize_hidden_regions(scene, stone_materials, enabled=merge_hidden)
     path.parent.mkdir(parents=True, exist_ok=True)
     save_vxb(path, scene)
     print(f"Saved {path} ({path.stat().st_size / 1e6:.2f} MB, {len(materials)} materials)")
