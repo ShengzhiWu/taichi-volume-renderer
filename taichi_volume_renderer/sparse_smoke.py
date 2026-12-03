@@ -106,20 +106,23 @@ class SparseSmokeScene(_OrbitScene):
     @classmethod
     def iter_vxb_frames(cls, path, *, start=0, stop=None, caustics=True, caustic_photon_density=None,
                         thicken_ground=0, **options):
-        """Yield one reusable scene for indexed VXB frames in [start, stop).
+        """Yield one reusable scene for VXB frames in [start, stop).
 
+        Storage defaults to the file's mode. An explicit storage mode must match it.
         Consume each frame before advancing. Refresh lighting and caustics after each yield.
         """
         from .vxb import open_vxb_animation
         from .vxb_scene import build_vxb_frame
 
-        if options.get("storage") not in (None, "auto", "indexed"):
-            raise ValueError("Reusable VXB frames require indexed storage")
+        storage = options.get("storage")
+        if storage not in (None, "auto", "indexed", "direct"):
+            raise ValueError("storage must be 'auto', 'indexed', or 'direct'")
 
         def frames(animation, end):
             for frame in islice(animation.frames, start, end):
-                if frame.materials is None:
-                    raise ValueError("Reusable VXB frames require indexed materials")
+                frame_storage = "direct" if frame.materials is None else "indexed"
+                if storage not in (None, "auto", frame_storage):
+                    raise ValueError(f"Reusable VXB frames require {frame_storage} storage for this file")
                 data, *optics = build_vxb_frame(frame, options.get("density", .22))
                 yield _thicken_ground(data, thicken_ground), optics
 
@@ -327,8 +330,11 @@ class SparseSmokeScene(_OrbitScene):
 
     def _load_frame(self, data):
         self._init_lookup(data)
-        packed = np.ascontiguousarray(data.blocks).view(np.uint32)
-        self._blocks.from_numpy(self._pad_rows(packed, "bricks"))
+        if self._direct:
+            self._upload_direct_voxels(data.blocks)
+        else:
+            packed = np.ascontiguousarray(data.blocks).view(np.uint32)
+            self._blocks.from_numpy(self._pad_rows(packed, "bricks"))
         scale = self._scale
         self._set_world_bounds(data)
         if self._scale != scale:
@@ -473,18 +479,22 @@ class SparseSmokeScene(_OrbitScene):
                 indexed_tree.destroy()
             return
 
-        if blocks.shape == shape:
-            blocks = blocks[..., None]
-        self._value_channels = blocks.shape[2]
+        self._value_channels = blocks.shape[2] if blocks.ndim == 3 else 1
         self._gray_materials = self._value_channels == 1
-        self._values = self._brick_field(self._value_channels, self.brick_count)
+        self._values = self._brick_field(self._value_channels, self._capacity("bricks", self.brick_count))
+        self._direct_gamma = gamma
+        self._upload_direct_voxels(blocks)
+
+    def _upload_direct_voxels(self, blocks):
+        if blocks.ndim == 2:
+            blocks = blocks[..., None]
         for channel in range(self._value_channels):
             values = np.ascontiguousarray(blocks[..., channel], dtype=np.float32)
             if not np.all(np.isfinite(values)) or np.any(values < 0):
                 raise ValueError("Direct voxel values must be finite and nonnegative")
             if channel < self._value_channels - 1:
-                values = apply_rgb_gamma(values, gamma)
-            self._values.get_scalar_field(channel).from_numpy(values)
+                values = apply_rgb_gamma(values, self._direct_gamma)
+            self._values.get_scalar_field(channel).from_numpy(self._pad_rows(values, "bricks"))
 
     @ti.kernel
     def _expand_indexed_voxels(self):

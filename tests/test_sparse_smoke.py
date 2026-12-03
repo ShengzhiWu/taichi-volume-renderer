@@ -159,6 +159,40 @@ class SparseSmokeTest(unittest.TestCase):
                 np.testing.assert_allclose(render(scene), expected[frame], rtol=1e-5, atol=1e-6)
             self.assertIsNone(next(scenes, None))
 
+    def test_direct_vxb_frame_reuse_preserves_render_when_bricks_change(self):
+        ti.init(arch=ti.cpu)
+        self.addCleanup(ti.reset)
+        fields = tuple(MaterialField(name, "f32") for name in ("r", "g", "b", "density"))
+        red = (.8, .15, .2, .3)
+        blue = (.2, .4, .7, .4)
+        mixed = (blue,) * 256 + ((0., 0., 0., 0.),) * 256
+        initial = {(0, 0, 0): red}
+        expanded = {(0, 0, 0): mixed, (2, 0, 0): blue}
+        reduced = {(0, 0, 0): blue}
+        camera = CameraPose((4., 4., 28.), (0., 0., 0., 1.))
+        world = VxbScene(fields, None, (8,), initial, camera)
+        options = dict(camera="saved", gamma=1.4, directional_light=((0., 0., 1.), (1., 1., 1.)))
+        pixels = ti.Vector.field(3, dtype=ti.f32, shape=(24, 24))
+
+        def render(scene):
+            scene.update_light()
+            scene.render(pixels)
+            return pixels.to_numpy()
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "animation.vxb"
+            save_vxb(path, world, frames=(expanded, reduced))
+            expected = [render(SparseSmokeScene.from_file(path, frame=frame, **options)) for frame in range(3)]
+            self.assertFalse(np.allclose(expected[0], expected[1]))
+            self.assertFalse(np.allclose(expected[1], expected[2]))
+            scenes = SparseSmokeScene.iter_vxb_frames(path, **options)
+            scene = next(scenes)
+            np.testing.assert_allclose(render(scene), expected[0], rtol=1e-5, atol=1e-6)
+            for image in expected[1:]:
+                self.assertIs(next(scenes), scene)
+                np.testing.assert_allclose(render(scene), image, rtol=1e-5, atol=1e-6)
+            self.assertIsNone(next(scenes, None))
+
     def test_caustic_spectrum_has_neutral_mean_rgb(self):
         rgb = _spectral_rgb(np.array([370., 570., 575., 580., 650., 730.]))
         np.testing.assert_allclose(rgb[2], .5 * (rgb[1] + rgb[3]))
