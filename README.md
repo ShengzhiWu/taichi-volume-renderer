@@ -1,5 +1,5 @@
 # taichi-volume-renderer
-**taichi-volume-renderer** is a python package for real-time **GPU** volume rendering based on [taichi](https://github.com/taichi-dev/taichi).
+Taichi-volume-renderer is a python package for real-time **GPU** volume rendering based on [taichi](https://github.com/taichi-dev/taichi).
 
 You don't need to understand Taichi to use this package. For the simplest application — visualizing a 3D scalar NumPy array `a` as volume smoke — you can do it with just one line of code:
 
@@ -151,7 +151,7 @@ Other importers can pass float densities shaped `(brick_count, 512)` or float RG
 
 ### Real-Time Visualization
 
-The **taichi-volume-renderer** is built to work flawlessly with Taichi, enabling dynamic scene visualization. The following example solves a partial differential equation (PDE), specifically the Gray-Scott model, while visualizing the system's evolution in real-time. The script also saves an `.gif` animation. See `examples/pde.py`.
+The taichi-volume-renderer is built to work flawlessly with Taichi, enabling dynamic scene visualization. The following example solves a partial differential equation (PDE), specifically the Gray-Scott model, while visualizing the system's evolution in real-time. The script also saves an `.gif` animation. See `examples/pde.py`.
 
 ![pde](images/pde.gif)
 
@@ -159,7 +159,9 @@ I also made a video demonstrating the dazzlingly complex behavior of this system
 
 ### Canvas
 
-You can use **taichi_volume_renderer.canvas** to draw in 3D space. This module offers rich and user-friendly drawing functionalities.
+#### Dense
+
+You can use `taichi_volume_renderer.canvas` to draw in 3D space. This module offers rich and user-friendly drawing functionalities.
 
 Note that these drawing methods fundamentally differ from traditional 3D mesh creation in conventional modeling software—here, objects are rendered as bitmaps in a 3D voxel array. This relationship is analogous to how SVG vector graphics differ from BMP raster images in 2D. Such an approach unlocks possibilities for entirely new 3D design workflows.
 
@@ -167,21 +169,34 @@ See `examples/canvas.py` for drawing on dense fields.
 
 ![canvas](images/canvas.jpg)
 
-Create a `SparseCanvas` without setting a resolution. Coordinates and sizes are in voxel units, and the canvas allocates bricks wherever you paint.
+#### Sparse
 
-Each `MaterialField` defines a material table column by name and type. Here, `density` is a 32-bit float (`f32`). The `material` argument selects a row by zero-based index. Row 0 is air and can be used to erase.
+The sparse canvas allocates bricks wherever you paint.
 
 ```python
 from taichi_volume_renderer.canvas import SparseCanvas
 from taichi_volume_renderer.vxb import MaterialField
 
-canvas = SparseCanvas((MaterialField("density", "f32"),), ((0.0,), (1.0,), (0.1,)))
-canvas.fill_box((-16, -16, -8), (32, 32, 8), material=1)
-frames = canvas.sphere_frames([(0, 0, 4, 3), (2, 0, 4, 3)], [1, 2],
-                              material=2, frame_count=2)
+fields = [MaterialField("density", "f32")]  # One column of 32-bit float densities
+materials = [(0.0,), (1.0,), (0.1,)]  # Rows 0, 1, and 2. Use row 0 (air) to erase
+canvas = SparseCanvas(fields, materials)  # No resolution required
+canvas.fill_box((-16, -16, -8), (32, 32, 8), material=1)  # XYZ start and size in voxel units
 ```
 
-`sphere_frames` takes XYZ-radius stamps and one-based frame numbers. It returns an iterator of read-only snapshots, painting each voxel on its first hit. The canvas itself keeps its original contents. For custom shapes, `paint_frames` accepts a ZYX array of first-hit frame numbers and an XYZ origin.
+##### Animation
+
+```python
+from taichi_volume_renderer.animation import ComputedAnimation
+
+animation = ComputedAnimation(canvas)  # Capture the canvas as the first frame
+frame = animation.new_frame()  # Edit a copy of the last frame
+frame.fill_box((0, 0, 0), (4, 4, 8), material=2)  # Paint with material row 2
+animation.finish_frame()  # Commit changed bricks and retire this editor
+```
+
+Use `append_frame(canvas)` to start from a separate canvas with the same material table. Starting another frame also commits the current editor. Iterate over the animation to read the complete canvases in order, starting with the initial canvas.
+
+`ComputedAnimation` keeps the initial canvas and the changes in memory. Use `VxbStreamAnimation(canvas, path)` as a context manager to write each committed frame as it is completed. Exiting normally commits the last frame and finalizes the file. `IteratorAnimation` accepts a custom source of frame changes for sequential playback.
 
 ### Lighting
 

@@ -5,7 +5,6 @@ from __future__ import annotations
 from contextlib import contextmanager
 from dataclasses import dataclass
 from io import BytesIO
-from itertools import chain
 import math
 from numbers import Integral, Real
 import os
@@ -263,11 +262,28 @@ def _write_delta(stream, old, new, air, ratios, level, width, count, row_format)
     changes = [(slot, value) for slot, (previous, value) in enumerate(zip(before, new)) if previous != value]
     if changes:
         slots, values = zip(*changes)
-        stream.write(b"\x03" + _U16.pack(len(slots)) + struct.pack(f"<{len(slots)}H", *slots))
-        if count:
-            stream.write(_pack_indices(values, width, count))
-        else:
-            stream.writelines(_pack_row(value, *row_format) for value in values)
+        _write_voxel_changes(stream, slots, values, width, count, row_format)
+
+
+def _write_voxel_changes(stream, slots, values, width, count, row_format):
+    stream.write(b"\x03" + _U16.pack(len(slots)) + struct.pack(f"<{len(slots)}H", *slots))
+    if count:
+        stream.write(_pack_indices(values, width, count))
+    else:
+        stream.writelines(_pack_row(value, *row_format) for value in values)
+
+
+def _write_replacements(stream, brick, ratios, level, width, count, row_format):
+    """Write a sparse tree of replacement leaves without comparing frames."""
+    if isinstance(brick, dict):
+        stream.write(b"\x01" + _U32.pack(len(brick)))
+        for slot, child in sorted(brick.items()):
+            stream.write(_U32.pack(slot))
+            _write_replacements(stream, child, ratios, level + 1, width, count, row_format)
+    elif _is_uniform(brick, count):
+        _write_brick(stream, brick, ratios, level, width, count, row_format, delta=True)
+    else:
+        _write_voxel_changes(stream, range(_LEAF_VOXELS), brick, width, count, row_format)
 
 
 def _read_brick(stream, ratios, level, width, count, row_format, read_mixed=None, *, old=None, air=None):
@@ -465,7 +481,7 @@ def open_vxb_animation(path):
         yield VxbAnimation(fps, frame_count, frames())
 
 
-def _write_frame(stream, bricks, previous, air, ratios, width, count, row_format):
+def _write_frame(stream, bricks, previous, air, ratios, width, count, row_format, *, replacements=False):
     if len(bricks) >= 2**32 or (count == 1 and bricks):
         raise ValueError("Invalid VXB frame brick count")
     coords = sorted(bricks if previous is None else bricks.keys() | previous.keys())
@@ -474,7 +490,9 @@ def _write_frame(stream, bricks, previous, air, ratios, width, count, row_format
     entries = []
     for coord in coords:
         payload = BytesIO()
-        if previous is None:
+        if replacements:
+            _write_replacements(payload, bricks[coord], ratios, 0, width, count, row_format)
+        elif previous is None:
             _write_brick(payload, bricks[coord], ratios, 0, width, count, row_format)
         else:
             _write_delta(payload, previous.get(coord, air), bricks.get(coord, air),
@@ -493,12 +511,8 @@ def _write_frame(stream, bricks, previous, air, ratios, width, count, row_format
     stream.seek(end)
 
 
-def save_vxb(path, scene, *, frames=(), fps=24.):
-    """Write the initial scene and an iterable of subsequent brick mappings.
-
-    The writer compares consecutive mappings. Leave previously yielded bricks
-    unchanged; new frames can reuse unchanged subtrees.
-    """
+@contextmanager
+def _vxb_writer(path, scene, fps):
     ratios = _brick_ratios(scene.brick_sizes)
     direct = scene.materials is None
     count = 0 if direct else len(scene.materials)
@@ -530,15 +544,37 @@ def save_vxb(path, scene, *, frames=(), fps=24.):
                     stream.write(_pack_row(row, *row_format))
 
             offsets = []
-            previous = None
-            for bricks in chain((scene.bricks,), frames):
+
+            def write_frame(bricks, previous=None, *, replacements=False):
                 if len(offsets) == 2**32 - 1:
                     raise ValueError("VXB frame count exceeds the format limit")
-                offsets.append(stream.tell())
-                _write_frame(stream, bricks, previous, air, ratios, width, count, row_format)
-                previous = bricks
+                start = stream.tell()
+                try:
+                    _write_frame(stream, bricks, previous, air, ratios, width, count, row_format,
+                                 replacements=replacements)
+                except BaseException:
+                    stream.seek(start)
+                    stream.truncate()
+                    raise
+                offsets.append(start)
+
+            write_frame(scene.bricks)
+            yield write_frame
             stream.writelines(_U64.pack(offset) for offset in offsets)
             stream.seek(0)
             stream.write(_HEADER.pack(_MAGIC, _VERSION, flags, len(scene.brick_sizes),
                                       count, len(scene.fields), len(offsets), fps))
         os.replace(temporary, path)
+
+
+def save_vxb(path, scene, *, frames=(), fps=24.):
+    """Write the initial scene and an iterable of subsequent brick mappings.
+
+    The writer compares consecutive mappings. Leave previously yielded bricks
+    unchanged; new frames can reuse unchanged subtrees.
+    """
+    with _vxb_writer(path, scene, fps) as write_frame:
+        previous = scene.bricks
+        for bricks in frames:
+            write_frame(bricks, previous)
+            previous = bricks
