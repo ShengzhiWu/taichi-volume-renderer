@@ -76,22 +76,23 @@ save_vxb("world.vxb", scene)
 
 For scenes with solid, opaque objects, `optimize_hidden_regions(scene, target_materials)` can substantially reduce VXB file size by simplifying hidden interiors before saving. Import it from `taichi_volume_renderer.vxb_optimize` and pass one or more target palette indices or direct material rows. The function estimates transmission from the selected region's boundary using voxel densities, replaces selected voxels below the default threshold of `0.01` with the most common hidden material, and collapses fully hidden regions into uniform bricks. Pass the returned scene to `save_vxb()`.
 
-#### Limestone fountain example
+#### Fountain Example
 
-The procedural fountain in `examples/fountain` generates carved limestone, water jets, and foam. The VXB stores a saved camera and 200 clustered pool-surface normals. Caustics are baked when the viewer loads the scene. Pass `--no-merge-hidden-materials` when generating the scene to preserve interior stone colors.
+The procedural fountain in `examples/fountain` generates carved limestone, water jets, and foam. By default, it builds the scene in memory and opens the interactive window with the fountain camera, pool-surface normals, and caustics. Pass `--no-merge-hidden-materials` to preserve interior stone colors.
 
-From a source checkout, install the project and Numba, then generate the scene.
+From a source checkout, install the project and Numba, then open the fountain.
 
 ```bash
 python -m pip install -e . numba
-python -m examples.fountain "path/to/fountain.vxb"
+python -m examples.fountain
 ```
 
 Use `--resolution N` to set the paving width in voxels. The default is 301 and the suggested range is 10–1016. The generator scales the fountain and water trajectories to that grid. Paver joints stay one voxel wide where there is room for them.
 
-Open the VXB with the sparse viewer using the reference camera, lighting, and display settings.
+Pass an output path to export a VXB. You can open that file later with the sparse viewer using the same camera, lighting, and display settings.
 
 ```bash
+python -m examples.fountain "path/to/fountain.vxb"
 python -m examples.sparse_smoke "path/to/fountain.vxb" --arch cuda --camera saved --resolution 1024 607 --fixed-resolution --vertical-fov 37 --step 0.52 --light-step 1.4 --light-direction -0.71 -0.53 0.45 --light-rgb 1.33 1.20 1.03 --ambient-light 0.60 0.65 0.73 --highlight-shoulder 0.76 --refractive-shadow-passthrough 0.5 --caustic-multiplier 4 --caustic-dispersion 0.05
 ```
 
@@ -149,6 +150,8 @@ The renderer reads `r`, `g`, `b`, and `density` from VXB and supports up to 6553
 Use `--storage direct` to force float storage or `--storage indexed` to force material indices. Indexed storage reserves code 0 for air and fails if there are more than 65535 distinct non-air values. The same options are available as `storage=` in `DisplayWindow.from_file()`.
 
 Other importers can pass float densities shaped `(brick_count, 512)` or float RGB-density values shaped `(brick_count, 512, 4)` as `SparseVolumeData.blocks`.
+
+In Python, construct a window around an existing renderer with `DisplayWindow.from_scene(scene)`. The scene and window share the current Taichi runtime. For an in-memory `VxbScene`, use `SparseSmokeScene.from_vxb_scene(model, camera="saved")` to construct the renderer before attaching the window.
 
 #### Render GPU-resident sparse bricks
 

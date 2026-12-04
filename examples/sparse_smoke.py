@@ -1,6 +1,7 @@
 """Render a CXW, VXB, or OpenVDB scene with the sparse smoke ray marcher."""
 
 import argparse
+from functools import partial
 import logging
 from pathlib import Path
 
@@ -10,6 +11,16 @@ import taichi as ti
 from taichi_volume_renderer import DisplayWindow
 from taichi_volume_renderer.caustics import DEFAULT_PHOTON_DENSITY
 from taichi_volume_renderer.cxw import packed_color_materials
+
+
+def compress_highlights(_frame, pixels, *, shoulder):
+    """Compress linear RGB highlights for display while preserving their hue."""
+    rgb = pixels.to_numpy()
+    peak = rgb.max(axis=2, keepdims=True)
+    headroom = 1. - shoulder
+    mapped = shoulder + headroom * (1. - np.exp(-np.maximum(peak - shoulder, 0.) / headroom))
+    rgb *= np.where(peak > shoulder, mapped / np.maximum(peak, shoulder), 1.)
+    pixels.from_numpy(rgb)
 
 
 def main():
@@ -115,17 +126,9 @@ def main():
     if args.vertical_fov is not None:
         window.scene.set_vertical_field_of_view(args.vertical_fov)
 
-    def compress_highlights(_frame, pixels):
-        rgb = pixels.to_numpy()
-        peak = rgb.max(axis=2, keepdims=True)
-        headroom = 1. - shoulder
-        mapped = shoulder + headroom * (1. - np.exp(-np.maximum(peak - shoulder, 0.) / headroom))
-        rgb *= np.where(peak > shoulder, mapped / np.maximum(peak, shoulder), 1.)
-        pixels.from_numpy(rgb)
-
     window.show(title="Sparse smoke | Drag to look | WASD move | Q/E height | R reset",
                 resize=not args.fixed_resolution, ggui=ggui,
-                image_process=compress_highlights if shoulder is not None else None)
+                image_process=partial(compress_highlights, shoulder=shoulder) if shoulder is not None else None)
 
 
 if __name__ == "__main__":

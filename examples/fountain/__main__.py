@@ -1,7 +1,8 @@
-"""Generate the procedural limestone fountain VXB."""
+"""Generate and display a procedural limestone fountain, or export it as VXB."""
 
 import argparse
-from functools import lru_cache
+from functools import lru_cache, partial
+import logging
 from pathlib import Path
 
 import numpy as np
@@ -22,7 +23,7 @@ DEFAULT_RESOLUTION = 301
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("output", type=Path, help="Path for the generated VXB")
+    parser.add_argument("output", type=Path, nargs="?", help="Export VXB to this path instead of opening a window")
     parser.add_argument("--resolution", type=int, default=DEFAULT_RESOLUTION,
                         help=f"Paving width in voxels (default: {DEFAULT_RESOLUTION}, suggested range: 10–1016)")
     parser.add_argument("--no-merge-hidden-materials", action="store_true", help="Preserve interior stone colors")
@@ -30,16 +31,42 @@ def main():
 
     if args.resolution <= 0:
         parser.error("--resolution must be positive")
-    generate(args.output, resolution=args.resolution, merge_hidden=not args.no_merge_hidden_materials)
+    options = dict(resolution=args.resolution, merge_hidden=not args.no_merge_hidden_materials)
+    if args.output is None:
+        show_fountain(build_scene(**options))
+    else:
+        generate(args.output, **options)
 
 
-# VXB export
+def show_fountain(model):
+    import taichi as ti
+
+    from taichi_volume_renderer import DisplayWindow
+    from taichi_volume_renderer.sparse_smoke import SparseSmokeScene
+
+    from ..sparse_smoke import compress_highlights
+
+    logging.basicConfig(level=logging.INFO)
+    ti.init(arch=ti.gpu)
+    scene = SparseSmokeScene.from_vxb_scene(
+        model, camera="saved", step_length=.52, light_step_length=1.4,
+        directional_light=((-0.71, -0.53, 0.45), (1.33, 1.20, 1.03)),
+        ambient_light=(.60, .65, .73), refractive_shadow_passthrough=.5,
+        caustic_multiplier=4., caustic_dispersion=.05,
+    )
+    scene.set_vertical_field_of_view(37.)
+    window = DisplayWindow.from_scene(scene, resolution=(1024, 607))
+    window.show(title="Fountain | Drag to look | WASD move | Q/E height | R reset", resize=False,
+                image_process=partial(compress_highlights, shoulder=.76))
+
+
+# Scene construction
 
 POOL_NORMAL_CLUSTERS = 200
 
 
 def _camera(scale, center):
-    # Preserve the framing of the original Y-up scene when exporting to Z-up VXB.
+    # Preserve the framing of the original Y-up scene in the Z-up renderer.
     forward = TARGET - EYE
     forward /= np.linalg.norm(forward)
     yaw, pitch = np.arctan2(forward[0], forward[2]), -np.arcsin(forward[1])
@@ -52,7 +79,7 @@ def _camera(scale, center):
     return CameraPose(tuple(EYE[[0, 2, 1]] * scale + (center, center, 0.)), tuple(xyzw))
 
 
-def generate(path, *, resolution=DEFAULT_RESOLUTION, merge_hidden=True):
+def build_scene(*, resolution=DEFAULT_RESOLUTION, merge_hidden=True):
     scale = resolution / (2 * GROUND_EDGE)
     center = .5 * (resolution % 2)
     world = dict(sectors(scale, center))
@@ -177,10 +204,14 @@ def generate(path, *, resolution=DEFAULT_RESOLUTION, merge_hidden=True):
     scene = VxbScene(fields, tuple(materials), (128, 32, 8), roots, _camera(scale, center))
     stone_materials = [index for index, code in enumerate(codes) if code & 0x8000 and code != FOAM_CODE]
     del world
-    scene = optimize_hidden_regions(scene, stone_materials, enabled=merge_hidden)
+    return optimize_hidden_regions(scene, stone_materials, enabled=merge_hidden)
+
+
+def generate(path, *, resolution=DEFAULT_RESOLUTION, merge_hidden=True):
+    scene = build_scene(resolution=resolution, merge_hidden=merge_hidden)
     path.parent.mkdir(parents=True, exist_ok=True)
     save_vxb(path, scene)
-    print(f"Saved {path} ({path.stat().st_size / 1e6:.2f} MB, {len(materials)} materials)")
+    print(f"Saved {path} ({path.stat().st_size / 1e6:.2f} MB, {len(scene.materials)} materials)")
 
 
 # Fountain geometry

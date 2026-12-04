@@ -529,13 +529,18 @@ class DisplayWindow():
                                 taichi_arch, **scene_options)
 
     @classmethod
+    def from_scene(cls, scene, resolution=(1280, 720), *, orbit_controls=False):
+        """Display an existing renderer scene in its current Taichi runtime."""
+        window = cls.__new__(cls)
+        window.scene = scene
+        window._init_display(resolution, orbit_controls=orbit_controls)
+        return window
+
+    @classmethod
     def _from_sparse(cls, loader, path, resolution, init_taichi, taichi_arch, **scene_options):
         if init_taichi:
             ti.init(arch=taichi_arch)
-        window = cls.__new__(cls)
-        window.scene = loader(path, **scene_options)
-        window._init_display(resolution, orbit_controls=False)
-        return window
+        return cls.from_scene(loader(path, **scene_options), resolution)
 
     def _init_display(self, resolution, orbit_controls=True):
         self.resolution = tuple(resolution)

@@ -102,6 +102,15 @@ class SparseSmokeScene(_OrbitScene):
             return cls(data, **options)
         raise ValueError("Expected a .cxw, .vdb, or .vxb file")
 
+    @classmethod
+    def from_vxb_scene(cls, scene, *, thicken_ground=0, caustics=True, caustic_photon_density=None, **options):
+        """Create a sparse renderer from an in-memory VxbScene."""
+        from .vxb_scene import build_vxb_frame
+
+        data, *optics = build_vxb_frame(scene, options.get("density", .22))
+        data = _thicken_ground(data, thicken_ground)
+        return cls._from_vxb_data(data, *optics, caustics, caustic_photon_density, **options)
+
     @staticmethod
     def _has_refractive_voxels(data, indices):
         if indices is None:

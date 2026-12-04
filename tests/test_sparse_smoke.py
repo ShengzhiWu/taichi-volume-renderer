@@ -196,6 +196,31 @@ class SparseSmokeTest(unittest.TestCase):
                 self.assertIsNone(next(scenes, None))
                 self.assertEqual(build.call_count, len(expected))
 
+    def test_display_window_reuses_an_in_memory_scene_with_saved_camera(self):
+        ti.init(arch=ti.cpu)
+        self.addCleanup(ti.reset)
+        fields = (MaterialField("density", "f32"), MaterialField("ior", "f32"))
+        palette = ((0., 1.), (.12, 1.33))
+        camera = CameraPose((4., 4., 24.), (0., 0., 0., 1.))
+        model = VxbScene(fields, palette, (8,), {(0, 0, 0): 1}, camera)
+        options = dict(camera="saved", caustics=False, lighting=False)
+        resolution = (12, 8)
+
+        scene = SparseSmokeScene.from_vxb_scene(model, **options)
+        window = DisplayWindow.from_scene(scene, resolution)
+        self.assertIs(window.scene, scene)
+        np.testing.assert_allclose(scene.get_camera_pose()["position"], camera.position, atol=1e-5)
+        scene.render(window.pixels)
+        image = window.pixels.to_numpy()
+        self.assertTrue(np.any(image > .2))
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "scene.vxb"
+            save_vxb(path, model)
+            loaded = DisplayWindow.from_file(path, resolution, init_taichi=False, **options)
+            loaded.scene.render(loaded.pixels)
+            np.testing.assert_array_equal(loaded.pixels.to_numpy(), image)
+
     def test_gpu_bricks_render_updates_to_the_borrowed_field(self):
         ti.init(arch=ti.cpu)
         self.addCleanup(ti.reset)
