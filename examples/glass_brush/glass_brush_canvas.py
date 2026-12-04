@@ -3,7 +3,7 @@
 import argparse
 from contextlib import closing
 from dataclasses import replace
-from itertools import product
+from itertools import islice, product
 from pathlib import Path
 from time import perf_counter
 
@@ -17,7 +17,6 @@ from taichi_volume_renderer.vxb import CameraPose, open_vxb_animation, save_vxb
 
 DIRECTORY = Path(__file__).resolve().parent
 RESOLUTION = (1920, 1080)
-NORMAL_NEIGHBORHOOD = "11*11*8"
 FPS = 24
 FRAME_COUNT = 200
 OUTLINE_FRAMES = 100
@@ -29,7 +28,9 @@ DEFAULT_VIEW = {
     "rotation": (0.10291126774961125, 0.10136895459028443, 0.6943880598917802, 0.7049530681507601),
     "orbit_distance": 251.6750030517578,
 }
-DEFAULT_LIGHTING = {
+DEFAULT_SCENE_OPTIONS = {
+    "camera": "saved",
+    "interface_normal_neighborhood": "11*11*8",
     "directional_light": ((-0.49, -0.30, 0.82), (1.875, 1.875, 1.875)),
     "ambient_light": (0.10, 0.10, 0.10),
     "caustics": True,
@@ -224,18 +225,21 @@ def completed_prisms(canvas, angles):
         yield painted.to_vxb_scene().bricks
 
 
-def generate_cube(path, *, view=DEFAULT_VIEW):
+def cube_animation():
     strokes = cube_strokes()
     outline, outline_times = sample_strokes(strokes[:12])
     diagonals, diagonal_times = sample_strokes(strokes[12:])
     # Finish the 12 edges before filling each face with eight diagonal strokes.
     times = np.r_[outline_times * (OUTLINE_FRAMES - 1),
                   OUTLINE_FRAMES - 1 + diagonal_times * (FRAME_COUNT - OUTLINE_FRAMES)]
-    animation = sphere_frames(make_canvas(), np.vstack((outline, diagonals)), times, FRAME_COUNT - 1,
-                              first_paint=OUTLINE_FRAMES)
+    return sphere_frames(make_canvas(), np.vstack((outline, diagonals)), times, FRAME_COUNT - 1,
+                         first_paint=OUTLINE_FRAMES)
+
+
+def generate_cube(path, *, view=DEFAULT_VIEW):
     camera = CameraPose(view["position"], view["rotation"])
     path.parent.mkdir(parents=True, exist_ok=True)
-    animation.save_vxb(path, camera=camera, fps=FPS)
+    cube_animation().save_vxb(path, camera=camera, fps=FPS)
     print(f"Wrote {path} ({path.stat().st_size:,} bytes)", flush=True)
 
 
@@ -262,27 +266,44 @@ def generate(path, study, *, angles=None, view=DEFAULT_VIEW):
 
 
 def render(model, frames, first, last, *, names=None, view=DEFAULT_VIEW, **options):
-    from PIL import Image
-    import taichi as ti
-
     from taichi_volume_renderer.sparse_smoke import SparseSmokeScene
 
     with open_vxb_animation(model) as animation:
         count = animation.frame_count
+    last = checked_last_frame(first, last, count)
+    scenes = SparseSmokeScene.iter_vxb_frames(
+        model, start=first - 1, stop=last, **(DEFAULT_SCENE_OPTIONS | options),
+    )
+    render_scenes(scenes, frames, first, last, names=names, view=view)
+
+
+def render_cube_in_memory(frames, first, last, *, view=DEFAULT_VIEW, **options):
+    from taichi_volume_renderer.sparse_smoke import SparseSmokeScene
+
+    last = checked_last_frame(first, last, FRAME_COUNT)
+    camera = CameraPose(view["position"], view["rotation"])
+    snapshots = (canvas.to_vxb_scene(camera=camera) for canvas in islice(cube_animation(), first - 1, last))
+    scenes = SparseSmokeScene.iter_scene_frames(snapshots, **(DEFAULT_SCENE_OPTIONS | options))
+    render_scenes(scenes, frames, first, last, view=view)
+
+
+def checked_last_frame(first, last, count):
     last = count if last is None else last
     if not 1 <= first <= last <= count:
         raise ValueError(f"Requested frames must be within 1–{count}")
-    frames.mkdir(exist_ok=True)
+    return last
+
+
+def render_scenes(scenes, frames, first, last, *, names=None, view=DEFAULT_VIEW):
+    from PIL import Image
+    import taichi as ti
+
+    frames.mkdir(parents=True, exist_ok=True)
     started = perf_counter()
     ti.init(arch=ti.cuda, advanced_optimization=False)
     pixels = ti.Vector.field(3, dtype=ti.f32, shape=RESOLUTION)
-    changing = SparseSmokeScene.iter_vxb_frames(
-        model, start=first - 1, stop=last, camera="saved",
-        interface_normal_neighborhood=NORMAL_NEIGHBORHOOD,
-        **(DEFAULT_LIGHTING | options),
-    )
-    with closing(changing):
-        for frame, scene in enumerate(changing, start=first):
+    with closing(scenes):
+        for frame, scene in enumerate(scenes, start=first):
             filename = f"frame_{frame:03d}.jpg" if names is None else names[frame - 1]
             path = frames / filename
             temporary = path.with_suffix(".tmp")
@@ -296,7 +317,7 @@ def render(model, frames, first, last, *, names=None, view=DEFAULT_VIEW, **optio
             image.save(temporary, format="JPEG", quality=80, subsampling=0)
             temporary.replace(path)
             if frame == first or frame % 10 == 0 or frame == last:
-                print(f"{model.parent.name}/{path.name} | {perf_counter() - started:.1f} s", flush=True)
+                print(f"{frames.parent.name}/{path.name} | {perf_counter() - started:.1f} s", flush=True)
 
 
 def main(argv=None, *, output=DIRECTORY):

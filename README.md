@@ -240,9 +240,10 @@ The animation inherits the initial canvas's mode. `append_frame(canvas)` accepts
 
 `ComputedAnimation` keeps the initial canvas and the changes in memory. Use `VxbStreamAnimation(canvas, path)` as a context manager to write each committed frame as it is completed. Exiting normally commits the last frame and finalizes the file. `IteratorAnimation` accepts a custom source of frame changes for sequential playback.
 
-The [glass brush cube example](examples/glass_brush/paint_cube_animation.py) draws a cube's edges and face diagonals into a single 200-frame VXB animation. Run it from the repository root and pass an output directory. The optional JPEG render uses Taichi CUDA and Pillow.
+The [glass brush cube example](examples/glass_brush/paint_cube_animation.py) draws a cube's edges and face diagonals over 200 frames. Run it from the repository root and pass an output directory. The default workflow saves a VXB and renders it to JPEG with Taichi CUDA and Pillow. Pass `--in-memory` to render the Canvas animation directly to JPEG while preserving the indexed glass and caustics.
 
 ```sh
+python -m examples.glass_brush.paint_cube_animation "path/to/output" --in-memory
 python -m examples.glass_brush.paint_cube_animation "path/to/output" --generate-only
 ```
 

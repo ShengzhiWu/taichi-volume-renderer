@@ -1,3 +1,4 @@
+from dataclasses import replace
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -151,13 +152,23 @@ class SparseSmokeTest(unittest.TestCase):
             save_vxb(path, world, frames=(expanded, uniform))
             expected = [render(SparseSmokeScene.from_file(path, frame=frame, **options)) for frame in range(2)]
             self.assertFalse(np.allclose(expected[0], expected[1]))
-            scenes = SparseSmokeScene.iter_vxb_frames(path, **options)
-            scene = next(scenes)
-            np.testing.assert_allclose(render(scene), expected[0], rtol=1e-5, atol=1e-6)
-            for frame in (1, 0):
-                self.assertIs(next(scenes), scene)
-                np.testing.assert_allclose(render(scene), expected[frame], rtol=1e-5, atol=1e-6)
-            self.assertIsNone(next(scenes, None))
+            sources = (
+                ("file", SparseSmokeScene.iter_vxb_frames(path, **options)),
+                ("memory", SparseSmokeScene.iter_scene_frames(
+                    iter((world, replace(world, bricks=expanded), world)), **options)),
+            )
+            for source, scenes in sources:
+                with self.subTest(source=source):
+                    scene = next(scenes)
+                    np.testing.assert_allclose(render(scene), expected[0], rtol=1e-5, atol=1e-6)
+                    for frame in (1, 0):
+                        self.assertIs(next(scenes), scene)
+                        np.testing.assert_allclose(render(scene), expected[frame], rtol=1e-5, atol=1e-6)
+                    self.assertIsNone(next(scenes, None))
+
+        changed_palette = replace(world, materials=((0.,), (.3,)))
+        with self.assertRaisesRegex(ValueError, "share a schema, palette"):
+            next(SparseSmokeScene.iter_scene_frames((world, changed_palette)))
 
     def test_direct_vxb_frame_reuse_preserves_render_when_bricks_change(self):
         ti.init(arch=ti.cpu)

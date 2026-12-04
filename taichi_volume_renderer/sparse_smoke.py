@@ -1,5 +1,6 @@
 """Taichi smoke ray marching over sparse 8³ voxel bricks."""
 
+from contextlib import contextmanager, nullcontext
 from itertools import islice
 from pathlib import Path
 
@@ -143,6 +144,38 @@ class SparseSmokeScene(_OrbitScene):
         Consume each frame before advancing. Refresh lighting and caustics after each yield.
         """
         from .vxb import open_vxb_animation
+
+        @contextmanager
+        def frames():
+            with open_vxb_animation(path) as animation:
+                end = animation.frame_count if stop is None else stop
+                if not 0 <= start < end <= animation.frame_count:
+                    raise ValueError("Invalid VXB animation frame range")
+                yield islice(animation.frames, start, end)
+
+        yield from cls._iter_scene_frames(frames, caustics, caustic_photon_density, thicken_ground, options)
+
+    @classmethod
+    def iter_scene_frames(cls, frames, *, caustics=True, caustic_photon_density=None, thicken_ground=0, **options):
+        """Yield one reusable renderer for an iterable of in-memory VxbScene frames.
+
+        Frame snapshots must share a schema, palette, brick levels, and saved
+        camera. Snapshots are retained for capacity planning. Refresh lighting
+        and caustics and render each yielded state before advancing.
+        """
+        snapshots = tuple(frames)
+        if not snapshots:
+            raise ValueError("Expected at least one scene frame")
+        first = snapshots[0]
+        for frame in islice(snapshots, 1, None):
+            if (frame.fields, frame.materials, frame.brick_sizes, frame.camera) != (
+                    first.fields, first.materials, first.brick_sizes, first.camera):
+                raise ValueError("Scene frames must share a schema, palette, brick levels, and camera")
+        yield from cls._iter_scene_frames(lambda: nullcontext(snapshots), caustics, caustic_photon_density,
+                                          thicken_ground, options)
+
+    @classmethod
+    def _iter_scene_frames(cls, open_frames, caustics, caustic_photon_density, thicken_ground, options):
         from .vxb_scene import build_vxb_frame, vxb_frame_counts
 
         storage = options.get("storage")
@@ -152,23 +185,16 @@ class SparseSmokeScene(_OrbitScene):
         unmodified = (isinstance(thicken_ground, (int, np.integer))
                       and not isinstance(thicken_ground, bool) and thicken_ground == 0)
 
-        def frames(animation, end):
-            for frame in islice(animation.frames, start, end):
-                frame_storage = "direct" if frame.materials is None else "indexed"
-                if storage not in (None, "auto", frame_storage):
-                    raise ValueError(f"Reusable VXB frames require {frame_storage} storage for this file")
-                yield frame
-
         def load_frame(frame):
             data, *optics = build_vxb_frame(frame, density)
             return _thicken_ground(data, thicken_ground), optics
 
         capacity = dict.fromkeys(("sectors", "nodes", "bricks", "mixed", "uniform"), 0)
-        with open_vxb_animation(path) as animation:
-            end = animation.frame_count if stop is None else stop
-            if not 0 <= start < end <= animation.frame_count:
-                raise ValueError("Invalid VXB animation frame range")
-            for frame in frames(animation, end):
+        with open_frames() as frames:
+            for frame in frames:
+                frame_storage = "direct" if frame.materials is None else "indexed"
+                if storage not in (None, "auto", frame_storage):
+                    raise ValueError(f"Reusable scene frames require {frame_storage} storage")
                 if unmodified:
                     sizes = vxb_frame_counts(frame)
                 else:
@@ -179,8 +205,8 @@ class SparseSmokeScene(_OrbitScene):
                     capacity[key] = max(capacity[key], size)
 
         scene = None
-        with open_vxb_animation(path) as animation:
-            for frame in frames(animation, end):
+        with open_frames() as frames:
+            for frame in frames:
                 data, optics = load_frame(frame)
                 if scene is None:
                     scene = cls._from_vxb_data(data, *optics, caustics, caustic_photon_density,
