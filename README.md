@@ -225,6 +225,10 @@ smoke.fill_box((0, 0, 0), (8, 8, 8), material=(0.2,))  # Write density directly
 smoke.paint_values((0, 0, 0), [[[(0.1,), (0.3,)]]])  # Replace two neighboring voxels with a ZYXC patch
 ```
 
+After initializing Taichi, use `blurred = smoke.gaussian_blur(1.5)` to return a new direct-value canvas. The standard deviation is in voxels. The normalized kernel is separable and defaults to a per-axis radius of `ceil(3 * sigma)`. The operation keeps the input tree's levels and locally expands around material boundaries. It takes only floating-point value fields. When RGB and density are present, it blurs the density and density-weighted color together.
+
+For a custom in-memory hierarchy, call `taichi_volume_renderer.canvas.gaussian_blur(bricks, brick_sizes, fields=fields, mode="direct", sigma=1.5)`. The returned hierarchy uses the same brick sizes. Keep the branches as mappings from x-fastest child slots to bricks, uniform bricks as material tuples, and dense leaves as x-fastest tuples of material tuples.
+
 ##### Animation
 
 ```python

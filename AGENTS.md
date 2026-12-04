@@ -2,6 +2,7 @@
 
 ## Software Development and User Collaboration
 
+- Keep design rules for library tools, algorithms, and software behavior in this section, even when they affect scene data or rendered images. Reserve Scene Design for rules about the content and appearance of individual scenes.
 - For questions or investigation requests, inspect and report your findings. Changes to files, code, or project state require an explicit user request.
 - Interpret a question about a scene's resolution as asking for the model's resolution. Answer only with the model's resolution.
 - When the user asks to open an interactive window to inspect a model, use this project's interactive renderer window.
@@ -12,6 +13,7 @@
 - Create Git branches or worktrees only when the user explicitly requests their creation.
 - Allow a dependency between code files only when it is warranted by both their responsibilities and the repository's file structure.
 - Before implementing a feature, identify which component owns each data type and operation, and check that dependencies point toward the component that owns them. Keep logically and semantically independent concerns independently usable. For example, file codecs should translate scene data at the I/O boundary, and in-memory drawing and editing should remain independent of file formats.
+- Library drawing and voxel editing operations must not automatically merge bricks into uniform bricks unless the operation itself fills a region with a constant value.
 - If performance considerations justify coupling otherwise independent concerns, report the coupling to the user before implementation. Explain which components become dependent, why the independent design is insufficient, the expected performance benefit, and what flexibility the coupling costs.
 - Name Python entry scripts for the action they perform. Subdirectory entry points may use a descriptive filename or use `__main__.py` when package-level execution is useful.
 - Extend the canonical implementation through the existing code path. Always report any proposed parallel workflow, implementation, or fork to the user before building it. This applies to every task and component, including experiments, subclasses, and scripts inside or outside the repository. Explain what would run in parallel, why the existing path is insufficient, and the substantial reason for the change. Obtain the user's explicit approval before implementing it.

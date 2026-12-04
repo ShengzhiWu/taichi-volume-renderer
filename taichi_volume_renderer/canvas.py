@@ -4,6 +4,7 @@ from numbers import Integral
 
 import numpy as np
 import taichi as ti
+from ._sparse_gaussian import gaussian_blur
 from .math import compute_covariance_inv, rotation_matrix_to_quaternion, rotation_quaternion_to_matrix, quaternion_multiply
 from .materials import MaterialTable, normalize_material_row, validate_material_fields
 
@@ -766,6 +767,13 @@ class SparseCanvas:
         """Return the read-only brick hierarchy. Uniform leaves store one value."""
         self._require_active()
         return self._roots
+
+    def gaussian_blur(self, sigma, *, truncate=3.):
+        """Return a blurred copy of this direct-value canvas."""
+        self._require_active()
+        roots = gaussian_blur(self._roots, self.brick_sizes, fields=self.fields,
+                              mode=self.mode, sigma=sigma, truncate=truncate)
+        return self._fork(roots)
 
     def to_vxb_scene(self, *, camera=None, mode=None, max_materials=None):
         """Capture a read-only snapshot, optionally converting its storage mode."""
