@@ -1,5 +1,6 @@
 """Separable Gaussian convolution on an in-memory sparse brick tree."""
 
+from functools import cache
 from itertools import product
 from math import ceil, isfinite
 from numbers import Integral
@@ -77,6 +78,7 @@ def gaussian_blur(bricks, brick_sizes, *, fields, mode, sigma, truncate=3.):
     air = (0.,) * channels
     radius = ceil(truncate * sigma)
     side = sizes[-1]
+    root_size = sizes[0]
     dense_shape = (side, side, side, channels)
     source_rows, origins = [], []
     decoded = {}
@@ -87,21 +89,56 @@ def gaussian_blur(bricks, brick_sizes, *, fields, mode, sigma, truncate=3.):
             decoded[key] = np.asarray(brick, dtype=np.float32).reshape(dense_shape)
         return decoded[key]
 
+    @cache
+    def child_offset(level, slot):
+        size, child_size = sizes[level:level + 2]
+        ratio = size // child_size
+        return (slot % ratio * child_size, slot // ratio % ratio * child_size,
+                slot // (ratio * ratio) * child_size)
+
+    @cache
+    def dense_matches(key, low, high, value):
+        slices = tuple(slice(low[a], high[a]) for a in (2, 1, 0))
+        region = decoded[key][slices]
+        return not region.any() if value == air else np.all(region == np.asarray(value, dtype=np.float32))
+
     def matches(brick, level, origin, lower, upper, value):
         if brick is None:
             return value == air
         if _dense(brick):
-            slices = tuple(slice(max(lower[a] - origin[a], 0), min(upper[a] - origin[a], side))
-                           for a in (2, 1, 0))
-            return np.all(samples(brick)[slices] == np.asarray(value, dtype=np.float32))
+            key = id(brick)
+            if key not in decoded:
+                samples(brick)
+            low = tuple(max(a - b, 0) for a, b in zip(lower, origin))
+            high = tuple(min(a - b, side) for a, b in zip(upper, origin))
+            return dense_matches(key, low, high, value)
         if not isinstance(brick, dict):
             return brick == value
         size, child_size = sizes[level:level + 2]
         low = tuple(max(a, b) for a, b in zip(origin, lower))
         high = tuple(min(a + size, b) for a, b in zip(origin, upper))
+        if value == air:
+            ox, oy, oz = origin
+            lx, ly, lz = low
+            hx, hy, hz = high
+            for slot, child in brick.items():
+                x, y, z = child_offset(level, slot)
+                x, y, z = x + ox, y + oy, z + oz
+                if (x < hx and x + child_size > lx and y < hy and y + child_size > ly
+                        and z < hz and z + child_size > lz
+                        and not matches(child, level + 1, (x, y, z), low, high, value)):
+                    return False
+            return True
         return all(matches(brick.get(_slot(cell, size // child_size)), level + 1,
                            tuple(a * child_size for a in cell), low, high, value)
                    for cell in _cells(low, high, child_size))
+
+    @cache
+    def root_matches(root, low, high, value):
+        origin = tuple(a * root_size for a in root)
+        lower = tuple(a + b for a, b in zip(origin, low))
+        upper = tuple(a + b for a, b in zip(origin, high))
+        return matches(bricks[root], 0, origin, lower, upper, value)
 
     def plan(brick, level, origin):
         size = sizes[level]
@@ -110,8 +147,22 @@ def gaussian_blur(bricks, brick_sizes, *, fields, mode, sigma, truncate=3.):
             value = air if brick is None else brick
             low = tuple(a - radius for a in origin)
             high = tuple(a + size + radius for a in origin)
-            if all(matches(bricks.get(cell), 0, tuple(a * sizes[0] for a in cell), low, high, value)
-                   for cell in _cells(low, high, sizes[0])):
+            lx, ly, lz = low
+            hx, hy, hz = high
+            unchanged = True
+            for cell in _cells(low, high, root_size):
+                if cell in bricks:
+                    x, y, z = cell
+                    x, y, z = x * root_size, y * root_size, z * root_size
+                    lower = (max(lx - x, 0), max(ly - y, 0), max(lz - z, 0))
+                    upper = (min(hx - x, root_size), min(hy - y, root_size), min(hz - z, root_size))
+                    if root_matches(cell, lower, upper, value):
+                        continue
+                elif value == air:
+                    continue
+                unchanged = False
+                break
+            if unchanged:
                 return brick
         if level == len(sizes) - 1:
             row = len(origins)
@@ -130,7 +181,6 @@ def gaussian_blur(bricks, brick_sizes, *, fields, mode, sigma, truncate=3.):
                 result[slot] = node
         return result or None
 
-    root_size = sizes[0]
     roots = set()
     for root in bricks:
         lower = tuple(a * root_size - radius for a in root)
@@ -141,11 +191,14 @@ def gaussian_blur(bricks, brick_sizes, *, fields, mode, sigma, truncate=3.):
         node = plan(bricks.get(root), 0, tuple(a * root_size for a in root))
         if node is not None:
             planned[root] = node
+    dense_matches.cache_clear()
+    root_matches.cache_clear()
     if not origins:
         return planned
 
     constant_ids = {air: -1}
 
+    @cache
     def lookup(origin):
         node = planned.get(tuple(a // root_size for a in origin))
         for parent_size, size in zip(sizes, sizes[1:]):
@@ -164,7 +217,8 @@ def gaussian_blur(bricks, brick_sizes, *, fields, mode, sigma, truncate=3.):
             neighbor = list(origin)
             for i, offset in enumerate(range(-halo, halo + 1)):
                 neighbor[axis] = origin[axis] + offset * side
-                links[axis, row, i] = lookup(neighbor)
+                links[axis, row, i] = lookup(tuple(neighbor))
+    lookup.cache_clear()
 
     shape = (len(origins), side**3, channels)
     initial = np.empty(shape, dtype=np.float32)
@@ -174,8 +228,9 @@ def gaussian_blur(bricks, brick_sizes, *, fields, mode, sigma, truncate=3.):
     if density is not None:
         if np.any(initial[..., density] < 0.) or np.any(constants[..., density] < 0.):
             raise ValueError("Gaussian blur requires nonnegative density")
-        initial[..., colors] *= initial[..., density, None]
-        constants[..., colors] *= constants[..., density, None]
+        for channel in colors:
+            initial[..., channel] *= initial[..., density]
+            constants[..., channel] *= constants[..., density]
 
     taps = np.arange(-radius, radius + 1, dtype=np.float64)
     weights = np.exp(-.5 * (taps / sigma)**2)
@@ -194,17 +249,21 @@ def gaussian_blur(bricks, brick_sizes, *, fields, mode, sigma, truncate=3.):
         source, target = target, source
     blurred = source.to_numpy()
     if colors:
-        rho = blurred[..., density, None]
-        rgb = blurred[..., colors]
-        blurred[..., colors] = np.divide(rgb, rho, out=np.zeros_like(rgb), where=rho > 0.)
+        rho = blurred[..., density]
+        occupied = rho > 0.
+        empty = ~occupied
+        for channel in colors:
+            component = blurred[..., channel]
+            np.divide(component, rho, out=component, where=occupied)
+            np.copyto(component, 0., where=empty)
+    nonempty = np.any(blurred, axis=(1, 2))
 
     def fill(node):
         if isinstance(node, dict):
             children = {slot: value for slot, child in node.items() if (value := fill(child)) is not None}
             return children or None
         if isinstance(node, int):
-            values = blurred[node]
-            return tuple(map(tuple, values.tolist())) if values.any() else None
+            return tuple(zip(*blurred[node].T.tolist())) if nonempty[node] else None
         return node
 
     return {root: value for root, node in planned.items() if (value := fill(node)) is not None}
