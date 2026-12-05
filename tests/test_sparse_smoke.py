@@ -32,17 +32,20 @@ class SparseSmokeTest(unittest.TestCase):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "world.vxb"
             save_vxb(path, model)
-            renderer = SparseSmokeScene.from_file(path, lighting=False)
-        canvas = renderer.canvas
-        self.assertIs(canvas._store.field, renderer._values)
+            with patch.object(SparseCanvas, "from_file", side_effect=AssertionError("Unexpected canvas import")):
+                renderer = SparseSmokeScene.from_file(path, lighting=False)
+            canvas = SparseCanvas.from_file(path)
+        with self.assertRaisesRegex(ValueError, "without an editable canvas"):
+            _ = renderer.canvas
         self.assertEqual(canvas.to_vxb_scene().bricks, model.bricks)
         canvas.fill_box((0, 0, 0), (1, 1, 1), material=(42, .5, False))
         edited = canvas.to_vxb_scene()
         self.assertEqual(edited.bricks[(0, 0, 0)][0][0][:2], ((42, .5, False), material))
         self.assertEqual(edited.bricks[(0, 0, 0)][1], material)
-        self.assertEqual(renderer.canvas.to_vxb_scene().bricks, model.bricks)
         pixels = ti.Vector.field(3, ti.f32, shape=(32, 24))
-        SparseSmokeScene.from_canvas(canvas, lighting=False).render(pixels)
+        edited_renderer = SparseSmokeScene.from_canvas(canvas, lighting=False)
+        self.assertIs(edited_renderer._values, canvas._store.field)
+        edited_renderer.render(pixels)
         actual = pixels.to_numpy()
         reference, *_ = build_vxb_frame(edited, .22)
         SparseSmokeScene(reference, lighting=False).render(pixels)

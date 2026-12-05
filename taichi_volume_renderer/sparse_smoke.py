@@ -53,12 +53,7 @@ class SparseSmokeScene(_OrbitScene):
 
     @classmethod
     def from_cxw(cls, path, *, gamma=1.0, thicken_ground=0, **options):
-        if options.get("storage") in (None, "auto", "indexed") and not {
-                "materials", "index_of_refraction", "interface_normals", "emission"} & options.keys():
-            from .canvas import SparseCanvas
-
-            canvas = SparseCanvas.from_file(path, density=options.get("density", .22), thicken_ground=thicken_ground)
-            return cls.from_canvas(canvas, gamma=gamma, **options)
+        """Load a CXW file directly into the renderer."""
         return cls(_thicken_ground(load_cxw(path), thicken_ground), gamma=gamma, **options)
 
     @classmethod
@@ -86,7 +81,7 @@ class SparseSmokeScene(_OrbitScene):
     @classmethod
     def from_file(cls, path, *, grid_name=None, thicken_ground=0,
                   caustics=True, caustic_photon_density=None, frame=0, **options):
-        """Load a volume, optionally selecting a zero-based VXB animation frame."""
+        """Load a volume directly into the renderer, optionally selecting a VXB frame."""
         suffix = Path(path).suffix.lower()
         if suffix not in (".cxw", ".vdb", ".vxb"):
             raise ValueError("Expected a .cxw, .vdb, or .vxb file")
@@ -96,13 +91,6 @@ class SparseSmokeScene(_OrbitScene):
             raise ValueError("Caustic baking requires a VXB file")
         if grid_name is not None and suffix != ".vdb":
             raise ValueError("grid_name applies only to VDB files")
-        from .canvas import SparseCanvas
-
-        if options.get("storage") in (None, "auto") and not {
-                "materials", "index_of_refraction", "interface_normals", "emission"} & options.keys():
-            canvas = SparseCanvas.from_file(path, frame=frame, grid_name=grid_name,
-                                            density=options.get("density", .22), thicken_ground=thicken_ground)
-            return cls.from_canvas(canvas, caustics=caustics, caustic_photon_density=caustic_photon_density, **options)
         if suffix == ".cxw":
             return cls.from_cxw(path, thicken_ground=thicken_ground, **options)
         if suffix == ".vdb":
