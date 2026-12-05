@@ -1,15 +1,21 @@
 import unittest
 
+import taichi as ti
+
 from taichi_volume_renderer.canvas import SparseCanvas
 from taichi_volume_renderer.materials import MaterialField, MaterialTable
 
 
 class SparseCanvasTest(unittest.TestCase):
+    def setUp(self):
+        ti.init(arch=ti.cpu)
+        self.addCleanup(ti.reset)
+
     def test_paint_and_erase_across_brick_boundaries(self):
         table = MaterialTable([MaterialField("density", "f32")], [(0.,), (1.,), (.5,)])
         canvas = SparseCanvas(mode="indexed", material_table=table)
         canvas.fill_box((-8, 0, 0), (16, 8, 8), material=1)
-        self.assertEqual(canvas.bricks[(0, 0, 0)][0], (1,) * 512)
+        self.assertEqual(canvas.to_vxb_scene().bricks[(0, 0, 0)][0], (1,) * 512)
         initial = canvas.to_vxb_scene()
         canvas.fill_box((-1, 0, 0), (2, 1, 1), material=2)
         edited = canvas.to_vxb_scene()

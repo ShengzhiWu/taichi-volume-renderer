@@ -204,12 +204,14 @@ See `examples/canvas.py` for drawing on dense fields.
 
 #### Sparse
 
-The sparse canvas allocates dense bricks wherever you paint. Choose indexed mode for a shared material table or direct mode for per-voxel channel values.
+The sparse canvas allocates Taichi bricks wherever you paint. Initialize Taichi before drawing. Choose indexed mode for a shared material table or direct mode for per-voxel channel values.
 
 ```python
+import taichi as ti
 from taichi_volume_renderer.canvas import SparseCanvas
 from taichi_volume_renderer.materials import MaterialField, MaterialTable
 
+ti.init(arch=ti.gpu)
 fields = [MaterialField("density", "f32")]  # One column of 32-bit float densities
 materials = [(0.0,), (1.0,), (0.1,)]  # Rows 0, 1, and 2. Use row 0 (air) to erase
 table = MaterialTable(fields, materials)  # Share this object across indexed frames
@@ -223,7 +225,10 @@ from taichi_volume_renderer.canvas import SparseCanvas
 smoke = SparseCanvas(mode="direct", fields=fields)
 smoke.fill_box((0, 0, 0), (8, 8, 8), material=(0.2,))  # Write density directly
 smoke.paint_values((0, 0, 0), [[[(0.1,), (0.3,)]]])  # Replace two neighboring voxels with a ZYXC patch
+smoke.draw_segments([(1, 1, 1, 12, 9, 5, 2)], material=(0.3,), antialias=True)
 ```
+
+Use `SparseSmokeScene.from_canvas(smoke)` or `SparseSmokeScene.iter_canvas_frames(animation)` to render using the existing Taichi voxel rows. Use `canvas.to_vxb_scene()` to export voxel values to the host.
 
 After initializing Taichi, use `blurred = smoke.gaussian_blur(1.5)` to return a new direct-value canvas. The standard deviation is in voxels. The normalized kernel is separable and defaults to a per-axis radius of `ceil(3 * sigma)`. The operation keeps the input tree's levels and locally expands around material boundaries. It takes only floating-point value fields. When RGB and density are present, it blurs the density and density-weighted color together.
 

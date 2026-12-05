@@ -9,9 +9,11 @@ import numpy as np
 import taichi as ti
 
 from taichi_volume_renderer import DisplayWindow
+from taichi_volume_renderer.animation import ComputedAnimation
+from taichi_volume_renderer.canvas import SparseCanvas
 from taichi_volume_renderer.caustics import _find_refraction, _spectral_rgb, _trace
 from taichi_volume_renderer._ground import _thicken_ground
-from taichi_volume_renderer.materials import MaterialField
+from taichi_volume_renderer.materials import MaterialField, MaterialTable
 from taichi_volume_renderer.sparse_data import Entity, SparseVolumeData, index_brick_values
 from taichi_volume_renderer.sparse_smoke import SparseSmokeScene
 from taichi_volume_renderer.vdb import _density_bricks
@@ -20,6 +22,28 @@ from taichi_volume_renderer.vxb_scene import build_vxb_frame, load_vxb_volume
 
 
 class SparseSmokeTest(unittest.TestCase):
+    def test_canvas_frames_borrow_gpu_values(self):
+        ti.init(arch=ti.cpu)
+        self.addCleanup(ti.reset)
+        fields = [MaterialField(name, "f32") for name in ("density", "r")]
+        modes = ((SparseCanvas(mode="direct", fields=fields), (.7, .4), "_values"),
+                 (SparseCanvas(mode="indexed", material_table=MaterialTable(fields, [(0., 0.), (.7, .4)])),
+                  1, "_blocks"))
+        pixels = ti.Vector.field(3, ti.f32, shape=(32, 24))
+        for canvas, material, field in modes:
+            canvas.fill_box((0, 0, 0), (3, 4, 6), material=material)
+            animation = ComputedAnimation(canvas)
+            animation.new_frame().draw_segments([(0, 0, 0, 20, 3, 3, 1.5)], material=material)
+            frames = tuple(animation)
+            scenes = SparseSmokeScene.iter_canvas_frames(frames, lighting=False)
+            for frame, scene in zip(frames, scenes):
+                self.assertIs(getattr(scene, field), canvas._store.field)
+                scene.set_view("overview")
+                scene.render(pixels)
+                actual = pixels.to_numpy()
+                SparseSmokeScene.from_vxb_scene(frame.to_vxb_scene(), lighting=False).render(pixels)
+                np.testing.assert_allclose(actual, pixels.to_numpy(), atol=1e-6)
+
     def test_interface_volume_spans_depend_on_path_length_not_empty_bricks(self):
         ti.init(arch=ti.cpu)
         self.addCleanup(ti.reset)

@@ -167,16 +167,21 @@ def _gather_hits(scene, entity, direction, photon_density, dispersion, spectral_
 
 
 def _caustic_power(scene, entity, uniform_bricks, direction, photon_density, dispersion, spectral_samples):
-    volumes = np.ones(scene.brick_count, dtype=np.float64)
-    for shift, _x, _y, _z, row in uniform_bricks:
-        volumes[row] = 2. ** (3 * shift)
+    if uniform_bricks:
+        volumes = np.ones(scene.brick_count, dtype=np.float64)
+        for shift, _x, _y, _z, row in uniform_bricks:
+            volumes[row] = 2. ** (3 * shift)
     for hits, weights, area in _gather_hits(scene, entity, direction, photon_density, dispersion, spectral_samples):
-        hits[volumes[hits[:, 0]] > 1, 1] = 0
+        if uniform_bricks:
+            hits[volumes[hits[:, 0]] > 1, 1] = 0
         voxels, grouping = np.unique(hits.astype(np.int64) @ [512, 1], return_inverse=True)
         bricks, slots = np.divmod(voxels, 512)
         power = np.column_stack([np.bincount(grouping, weights=component)
                                  for component in np.atleast_2d(weights.T)])
-        power *= (area / np.pi / volumes[bricks])[:, None]
+        if uniform_bricks:
+            power *= (area / np.pi / volumes[bricks])[:, None]
+        else:
+            power *= area / np.pi
         yield np.column_stack((bricks, slots)).astype(np.int32), np.broadcast_to(
             power, (len(bricks), 3),
         ).astype(np.float32, order="C")

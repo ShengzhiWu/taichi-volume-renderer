@@ -45,6 +45,7 @@ class SparseVolumeData:
     # For single-entity scenes: (log2(size), x, y, z, material brick row).
     uniform_bricks: tuple = ()
     hierarchy: BrickHierarchy | None = None
+    gpu_rows: np.ndarray | None = None
 
 
 def brick_layout(coordinates):

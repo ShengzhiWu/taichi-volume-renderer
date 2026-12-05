@@ -37,10 +37,12 @@ class CanvasAnimation(ABC):
 
         save_canvases(path, self, camera=camera, fps=fps, mode=mode, max_materials=max_materials)
 
-    def _expand(self, frames):
-        roots = self._initial._roots
-        yield self.initial
+    def _expand(self, frames, roots=None):
+        if roots is None:
+            roots = self._initial._roots
+            yield self.initial
         for changes in frames:
+            changes = self._initial._upload(changes)
             roots = SparseCanvas._update(roots, ((root, slot, values)
                                                 for (root, slot), values in changes.items()))
             yield self._initial._fork(roots)
@@ -183,8 +185,13 @@ class VxbStreamAnimation(_EditableAnimation):
 
         if not self._saved:
             raise RuntimeError("Finish writing the VXB stream before reading frames")
-        for roots in read_canvas_bricks(self._path, self._initial):
-            yield self._initial._fork(roots)
+        def changes():
+            previous = {}
+            for roots in read_canvas_bricks(self._path, self._initial):
+                yield _difference(previous, roots)
+                previous = roots
+
+        yield from self._expand(changes(), {})
 
 
 class IteratorAnimation(CanvasAnimation):
@@ -225,23 +232,16 @@ def _first_hit_changes(canvas, origin, first_frames, material, frame_count):
                          constant_values=frame_count + 1)
     lower = origin // 8
     changes = [{} for _ in range(frame_count)]
-    direct = canvas.mode == "direct"
-    air = canvas._air
-    if direct:
-        material = np.asarray(material, dtype=object)
+    specs, hits = [], []
     for z, y, x in product(*(range(0, size, 8) for size in arrival.shape)):
         block = arrival[z:z + 8, y:y + 8, x:x + 8].ravel()
-        root, slot = canvas._leaf_slot(*(lower + (x // 8, y // 8, z // 8)))
-        previous = canvas._roots.get(root, {}).get(slot)
-        base = air
-        if previous is not None:
-            voxels = canvas._leaf_values(root, slot)
-            base = voxels.reshape(512, -1) if direct else voxels.ravel()
-        elif direct:
-            base = np.asarray(air, dtype=object)
-        for frame in np.unique(block):
-            if frame <= frame_count:
-                hit = block <= frame
-                values = canvas._encode(np.where(hit[:, None] if direct else hit, material, base))
-                changes[frame - 1][root, slot] = values
+        frames = [int(frame) for frame in np.unique(block) if frame <= frame_count]
+        if frames:
+            root, slot = canvas._leaf_slot(*(lower + (x // 8, y // 8, z // 8)))
+            specs.extend((root, slot, (len(hits), frame)) for frame in frames)
+            hits.append(np.minimum(block, frame_count + 1))
+    rows = canvas._paint_rows(specs, np.atleast_1d(material), "hits", data=np.asarray(hits, np.int32),
+                              keep_empty=material != canvas._air)
+    for (root, slot, (_, frame)), row in zip(specs, rows):
+        changes[frame - 1][root, slot] = row
     yield from changes

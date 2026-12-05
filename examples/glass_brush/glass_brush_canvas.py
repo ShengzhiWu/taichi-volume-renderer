@@ -236,7 +236,15 @@ def cube_animation():
                          first_paint=OUTLINE_FRAMES)
 
 
+def _initialize_renderer():
+    import taichi as ti
+
+    if ti.lang.impl.get_runtime().prog is None:
+        ti.init(arch=ti.cuda, advanced_optimization=False)
+
+
 def generate_cube(path, *, view=DEFAULT_VIEW):
+    _initialize_renderer()
     camera = CameraPose(view["position"], view["rotation"])
     path.parent.mkdir(parents=True, exist_ok=True)
     cube_animation().save_vxb(path, camera=camera, fps=FPS)
@@ -246,6 +254,7 @@ def generate_cube(path, *, view=DEFAULT_VIEW):
 def generate(path, study, *, angles=None, view=DEFAULT_VIEW):
     if study == "cube":
         return generate_cube(path, view=view)
+    _initialize_renderer()
     canvas = make_canvas(-232 if study == "bounce" else -168)
     camera = CameraPose(view["position"], view["rotation"])
     frame_count = FRAME_COUNTS[study] - 1
@@ -268,6 +277,7 @@ def generate(path, study, *, angles=None, view=DEFAULT_VIEW):
 def render(model, frames, first, last, *, names=None, view=DEFAULT_VIEW, **options):
     from taichi_volume_renderer.sparse_smoke import SparseSmokeScene
 
+    _initialize_renderer()
     with open_vxb_animation(model) as animation:
         count = animation.frame_count
     last = checked_last_frame(first, last, count)
@@ -280,10 +290,11 @@ def render(model, frames, first, last, *, names=None, view=DEFAULT_VIEW, **optio
 def render_cube_in_memory(frames, first, last, *, view=DEFAULT_VIEW, **options):
     from taichi_volume_renderer.sparse_smoke import SparseSmokeScene
 
+    _initialize_renderer()
     last = checked_last_frame(first, last, FRAME_COUNT)
     camera = CameraPose(view["position"], view["rotation"])
-    snapshots = (canvas.to_vxb_scene(camera=camera) for canvas in islice(cube_animation(), first - 1, last))
-    scenes = SparseSmokeScene.iter_scene_frames(snapshots, **(DEFAULT_SCENE_OPTIONS | options))
+    snapshots = islice(cube_animation(), first - 1, last)
+    scenes = SparseSmokeScene.iter_canvas_frames(snapshots, saved_camera=camera, **(DEFAULT_SCENE_OPTIONS | options))
     render_scenes(scenes, frames, first, last, view=view)
 
 
@@ -300,7 +311,6 @@ def render_scenes(scenes, frames, first, last, *, names=None, view=DEFAULT_VIEW)
 
     frames.mkdir(parents=True, exist_ok=True)
     started = perf_counter()
-    ti.init(arch=ti.cuda, advanced_optimization=False)
     pixels = ti.Vector.field(3, dtype=ti.f32, shape=RESOLUTION)
     with closing(scenes):
         for frame, scene in enumerate(scenes, start=first):

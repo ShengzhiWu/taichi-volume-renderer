@@ -31,7 +31,7 @@ class SparseGaussianTest(unittest.TestCase):
         self.assertEqual(canvas.gaussian_blur(0.).bricks, canvas.bricks)
         self.assertNotIn((0, 0, 0), blurred.bricks)
         self.assertLessEqual(len(blurred.bricks), 16)
-        mass = sum(row[0] for children in blurred.bricks.values()
+        mass = sum(row[0] for children in blurred.to_vxb_scene().bricks.values()
                    for leaf in children.values() for row in leaf)
         self.assertAlmostEqual(mass, 2., places=5)
 

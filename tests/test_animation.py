@@ -2,6 +2,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
+import taichi as ti
+
 import numpy as np
 
 from taichi_volume_renderer.animation import CanvasAnimation, ComputedAnimation, IteratorAnimation, VxbStreamAnimation
@@ -17,6 +19,10 @@ def make_canvas(table=None):
 
 
 class CanvasAnimationTest(unittest.TestCase):
+    def setUp(self):
+        ti.init(arch=ti.cpu)
+        self.addCleanup(ti.reset)
+
     def edit_frames(self, animation):
         first = animation.new_frame()
         first.fill_box((0, 0, 0), (2, 1, 1), material=2)
@@ -128,9 +134,10 @@ class CanvasAnimationTest(unittest.TestCase):
             CanvasAnimation(canvas)
         animation = IteratorAnimation.from_first_hits(canvas, (-1, 0, 0), np.array([[[2, 1]]]),
                                                       material=2, frame_count=3)
-        initial, first, second, repeat = [frame.bricks for frame in animation]
-        self.assertEqual(first[(0, 0, 0)][0][0], 2)
+        snapshots = list(animation)
+        initial, first, second, repeat = [frame.bricks for frame in snapshots]
+        self.assertEqual(snapshots[1].to_vxb_scene().bricks[(0, 0, 0)][0][0], 2)
         self.assertIs(first[(-1, 0, 0)], initial[(-1, 0, 0)])
-        self.assertEqual(second[(-1, 0, 0)][3][7], 2)
+        self.assertEqual(snapshots[2].to_vxb_scene().bricks[(-1, 0, 0)][3][7], 2)
         self.assertIs(second, repeat)
         self.assertIs(canvas.bricks, initial)

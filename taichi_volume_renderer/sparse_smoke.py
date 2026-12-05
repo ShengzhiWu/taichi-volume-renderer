@@ -8,6 +8,8 @@ import numpy as np
 import taichi as ti
 
 from . import _OrbitScene
+from ._sparse_store import value_field
+from .materials import renderer_materials, renderer_pose
 from .cxw import load_cxw, packed_color_materials
 from ._ground import _thicken_ground
 from .sparse_data import SparseVolumeData, brick_layout, index_brick_values
@@ -112,6 +114,48 @@ class SparseSmokeScene(_OrbitScene):
         data = _thicken_ground(data, thicken_ground)
         return cls._from_vxb_data(data, *optics, caustics, caustic_photon_density, **options)
 
+    @classmethod
+    def from_canvas(cls, canvas, **options):
+        """Render a GPU canvas snapshot by borrowing its material rows."""
+        return next(cls.iter_canvas_frames((canvas,), **options))
+
+    @classmethod
+    def iter_canvas_frames(cls, frames, *, saved_camera=None, caustics=True,
+                           caustic_photon_density=None, **options):
+        """Reuse a scene across GPU snapshots sharing the same material schema."""
+        frames = tuple(frame._fork() for frame in frames)
+        if not frames:
+            raise ValueError("Expected at least one canvas frame")
+        first = frames[0]
+        if any((f._store, f.fields, f.material_table) != (first._store, first.fields, first.material_table)
+               for f in frames):
+            raise ValueError("Canvas frames must share a material schema")
+        if options.get("storage") not in (None, "auto", first.mode):
+            raise ValueError("Renderer storage must match the canvas mode")
+        table = first.material_table
+        columns, optics = renderer_materials(first.fields, table.rows if table else None, options.get("density", .22))
+        pose = renderer_pose(saved_camera)
+        roots = max(1, *(len(f._roots) for f in frames))
+        count = max(1, *(sum(map(len, f._roots.values())) for f in frames))
+        capacity = dict(sectors=roots, nodes=roots + count, bricks=count, mixed=count, uniform=0)
+        first._store.reserve(0)
+        schema = tuple(columns.get(name, -1) for name in ("r", "g", "b", "density"))
+
+        def layouts():
+            for frame in frames:
+                entries = [(root, slot, brick.row) for root, children in frame._roots.items()
+                           for slot, brick in children.items()] or [((0, 0, 0), 0, 0)]
+                data = brick_layout([(4*x + slot % 4, 4*y + slot // 4 % 4, 4*z + slot // 16)
+                                     for ((x, y, z), slot, _) in entries])
+                data.gpu_rows = np.asarray([row for _, _, row in entries], np.int32)
+                leaves = data.hierarchy.nodes[:, 1] < 0
+                data.hierarchy.nodes[leaves, 1] = ~data.gpu_rows[~data.hierarchy.nodes[leaves, 1]]
+                data.player_pose = pose
+                yield data, optics, frame
+
+        yield from cls._replay(layouts(), capacity, caustics, caustic_photon_density,
+                               _gpu_values=first._store.field, _gpu_schema=schema, **options)
+
     @staticmethod
     def _has_refractive_voxels(data, indices):
         if indices is None:
@@ -204,18 +248,24 @@ class SparseSmokeScene(_OrbitScene):
                 for key, size in zip(capacity, sizes):
                     capacity[key] = max(capacity[key], size)
 
-        scene = None
         with open_frames() as frames:
-            for frame in frames:
-                data, optics = load_frame(frame)
-                if scene is None:
-                    scene = cls._from_vxb_data(data, *optics, caustics, caustic_photon_density,
-                                               _frame_capacity=capacity, **options)
-                else:
-                    scene._load_frame(data)
-                if scene._caustic_density is not None:
-                    scene._bake_frame_caustics = cls._has_refractive_voxels(data, optics[1])
-                yield scene
+            yield from cls._replay(((*load_frame(frame), None) for frame in frames), capacity,
+                                   caustics, caustic_photon_density, **options)
+
+    @classmethod
+    def _replay(cls, frames, capacity, caustics, photon_density, **options):
+        scene = None
+        for data, optics, canvas in frames:
+            if scene is None:
+                scene = cls._from_vxb_data(data, *optics, caustics, photon_density,
+                                           _frame_capacity=capacity, **options)
+            else:
+                scene._load_frame(data)
+            scene._canvas = canvas
+            if scene._caustic_density is not None:
+                scene._bake_frame_caustics = (bool(scene._contains_refraction()) if canvas is not None
+                                              else cls._has_refractive_voxels(data, optics[1]))
+            yield scene
 
     def __init__(
         self, data: SparseVolumeData, background=(0.2, 0.2, 0.2), camera="overview",
@@ -226,7 +276,7 @@ class SparseSmokeScene(_OrbitScene):
         index_of_refraction=None, refraction_mode="interface", interface_normals=None, emission=None,
         reflection_environment=None, refractive_shadow_passthrough="auto", caustic_photon_density=None,
         caustic_multiplier=1.0, caustic_dispersion=0.0, caustic_spectral_samples=3,
-        interface_normal_neighborhood="3*3*2", *, _frame_capacity=None, _gpu_values=None,
+        interface_normal_neighborhood="3*3*2", *, _frame_capacity=None, _gpu_values=None, _gpu_schema=None,
     ):
         """Use voxel units for ray steps and the dense scene's units for point lights.
 
@@ -315,16 +365,24 @@ class SparseSmokeScene(_OrbitScene):
         default_max_steps = REFRACTIVE_MAX_STEPS if self._refractive else 0
         self._max_steps = default_max_steps if max_steps is None else int(max_steps)
         super().__init__(background)
+        self._shared_rows = data.gpu_rows is not None
         self._init_lookup(data)
         if _gpu_values is None:
             self._load_voxels(data.blocks, materials, density, gamma, storage)
+        elif materials is not None:
+            self._blocks = _gpu_values
+            self._direct = False
+            self._load_palette(materials, gamma)
         else:
             self._values = _gpu_values
             self._value_channels = 4
             self._direct = True
             self._gray_materials = False
+            self._gpu_schema, self._gpu_defaults, self._gpu_gamma = _gpu_schema, (1., 1., 1., density), gamma
+        if self._shared_rows:
+            self._gpu_row_capacity = _gpu_values.shape[0]
         if self._emissive:
-            if self._direct or data.blocks.dtype != np.uint16:
+            if self._direct or data.blocks is not None and data.blocks.dtype != np.uint16:
                 raise ValueError("Emission requires indexed uint16 material codes")
             emitted = np.asarray(emission, dtype=np.float32)
             if (emitted.shape != (65536, 3) or not np.all(np.isfinite(emitted)) or np.any(emitted < 0.)):
@@ -332,7 +390,7 @@ class SparseSmokeScene(_OrbitScene):
             self._emission = ti.Vector.field(3, dtype=ti.f32, shape=65536)
             self._emission.from_numpy(np.ascontiguousarray(emitted))
         if self._refractive:
-            if self._direct or data.blocks.dtype != np.uint16:
+            if self._direct or data.blocks is not None and data.blocks.dtype != np.uint16:
                 raise ValueError("Refraction requires indexed uint16 material codes")
             indices = np.asarray(index_of_refraction,dtype=np.float32)
             if indices.shape != (65536,) or not np.all(np.isfinite(indices) & (indices > 0)):
@@ -404,11 +462,12 @@ class SparseSmokeScene(_OrbitScene):
 
     def _load_frame(self, data):
         self._init_lookup(data)
-        if self._direct:
-            self._upload_direct_voxels(data.blocks)
-        else:
-            packed = np.ascontiguousarray(data.blocks).view(np.uint32)
-            self._blocks.from_numpy(self._pad_rows(packed, "bricks"))
+        if data.blocks is not None:
+            if self._direct:
+                self._upload_direct_voxels(data.blocks)
+            else:
+                packed = np.ascontiguousarray(data.blocks).view(np.uint32)
+                self._blocks.from_numpy(self._pad_rows(packed, "bricks"))
         scale = self._scale
         self._set_world_bounds(data)
         if self._scale != scale:
@@ -495,14 +554,24 @@ class SparseSmokeScene(_OrbitScene):
         else:
             raise ValueError("Expected 'overview' or an available 'saved' camera pose")
 
-    def _brick_field(self, channels, brick_count):
-        field = ti.Vector.field(channels, dtype=ti.f32)
-        for channel in range(channels):
-            # Keep each channel in its own Vulkan buffer.
-            fields = ti.FieldsBuilder()
-            fields.dense(ti.ij, (brick_count, 512)).place(field.get_scalar_field(channel))
-            fields.finalize()
-        return field
+    def _load_palette(self, palette, gamma, fields=None, packed=None):
+        palette = np.asarray(palette, dtype=np.float32)
+        if palette.shape != (65536, 4) or not np.all(np.isfinite(palette)) or np.any(palette < 0):
+            raise ValueError("materials must be a finite, nonnegative (65536, 4) RGB-density array")
+        if gamma != 1.0:
+            palette = palette.copy()
+            palette[:, :3] = apply_rgb_gamma(palette[:, :3], gamma)
+        self._gray_materials = bool(np.all(palette[:, :3] == palette[:, :1]))
+        tree = None
+        if fields is None:
+            self._materials = ti.Vector.field(4, ti.f32, shape=65536)
+        else:
+            self._materials = ti.Vector.field(4, ti.f32)
+            fields.dense(ti.i, 65536).place(self._materials)
+            tree = fields.finalize()
+            self._blocks.from_numpy(packed)
+        self._materials.from_numpy(palette)
+        return tree
 
     def _load_voxels(self, blocks, materials, density, gamma, storage):
         blocks = np.asarray(blocks)
@@ -527,27 +596,15 @@ class SparseSmokeScene(_OrbitScene):
 
         if indexed_input:
             palette = packed_color_materials(density) if materials is None else np.asarray(materials, dtype=np.float32)
-            if palette.shape != (65536, 4) or not np.all(np.isfinite(palette)) or np.any(palette < 0):
-                raise ValueError("materials must be a finite, nonnegative (65536, 4) RGB-density array")
-            if gamma != 1.0:
-                palette = palette.copy()
-                palette[:, :3] = apply_rgb_gamma(palette[:, :3], gamma)
-            self._gray_materials = bool(np.all(palette[:, :3] == palette[:, :1]))
-
-            # Pair two codes in one u32 to avoid requiring 16-bit GPU storage features.
             packed = self._pad_rows(np.ascontiguousarray(blocks).view(np.uint32), "bricks")
-            self._blocks = ti.field(ti.u32)
-            self._materials = ti.Vector.field(4, dtype=ti.f32)
             fields = ti.FieldsBuilder()
+            self._blocks = ti.field(ti.u32)
             fields.dense(ti.ij, packed.shape).place(self._blocks)
-            fields.dense(ti.i, 65536).place(self._materials)
-            indexed_tree = fields.finalize()
-            self._blocks.from_numpy(packed)
-            self._materials.from_numpy(palette)
+            indexed_tree = self._load_palette(palette, gamma, fields, packed)
 
             if self._direct:
                 self._value_channels = 4
-                self._values = self._brick_field(self._value_channels, self.brick_count)
+                self._values = value_field(self.brick_count, self._value_channels)
                 self._expand_indexed_voxels()
                 ti.sync()
                 indexed_tree.destroy()
@@ -555,7 +612,7 @@ class SparseSmokeScene(_OrbitScene):
 
         self._value_channels = blocks.shape[2] if blocks.ndim == 3 else 1
         self._gray_materials = self._value_channels == 1
-        self._values = self._brick_field(self._value_channels, self._capacity("bricks", self.brick_count))
+        self._values = value_field(self._capacity("bricks", self.brick_count), self._value_channels)
         self._direct_gamma = gamma
         self._upload_direct_voxels(blocks)
 
@@ -609,7 +666,7 @@ class SparseSmokeScene(_OrbitScene):
 
         # A nonnegative row addresses the per-voxel cache. A negative row
         # addresses the per-brick cache.
-        light_rows = np.zeros(self.brick_count, dtype=np.int32)
+        light_rows = np.zeros(self._gpu_row_capacity if self._shared_rows else self.brick_count, dtype=np.int32)
         shared = np.flatnonzero(uniform)
         light_rows[shared] = -(1 + np.arange(len(shared), dtype=np.int32))
         centers = locations[shared].astype(np.float64)
@@ -640,13 +697,14 @@ class SparseSmokeScene(_OrbitScene):
         mixed_capacity = self._capacity("mixed", self._mixed_light_count)
         self._has_mixed_light = mixed_capacity > 0
         if self._has_mixed_light:
-            light_rows[mixed] = np.arange(self._mixed_light_count, dtype=np.int32)
+            bricks = data.gpu_rows[mixed] if self._shared_rows else mixed
+            light_rows[bricks] = np.arange(self._mixed_light_count, dtype=np.int32)
             if not hasattr(self, "_light_cache"):
-                self._light_cache = self._brick_field(self._light_channels, mixed_capacity)
+                self._light_cache = value_field(mixed_capacity, self._light_channels)
             self._set_volume_field("_brick_locations", locations[mixed], 4, capacity="mixed")
-            self._set_volume_field("_mixed_light_bricks", mixed, capacity="mixed")
-        if self._has_uniform_light:
-            self._set_volume_field("_light_rows", light_rows, capacity="bricks")
+            self._set_volume_field("_mixed_light_bricks", bricks, capacity="mixed")
+        if self._has_uniform_light or self._shared_rows:
+            self._set_volume_field("_light_rows", light_rows, capacity=None if self._shared_rows else "bricks")
 
     def update_light(self):
         """Overwrite the radiance cache with direct lighting and material emission."""
@@ -709,7 +767,7 @@ class SparseSmokeScene(_OrbitScene):
         for hit in range(power.shape[0]):
             brick, voxel = addresses[hit, 0], addresses[hit, 1]
             row = brick
-            if ti.static(self._has_uniform_light):
+            if ti.static(self._has_uniform_light or self._shared_rows):
                 row = self._light_rows[brick]
             albedo = self._sample_voxel(brick, voxel, True).xyz
             radiance = (power[hit] * self._caustic_multiplier) * self._light_color[None] * albedo
@@ -720,6 +778,14 @@ class SparseSmokeScene(_OrbitScene):
                 if row >= 0:
                     self._light_cache[row, voxel] += radiance
 
+    @ti.kernel
+    def _contains_refraction(self) -> ti.i32:
+        found = 0
+        for row, voxel in ti.ndrange(self._uniform_leaf_start[None], 512):
+            if self._ior[self._block_code(self._mixed_light_bricks[row], voxel)] != 1.:
+                ti.atomic_or(found, 1)
+        return found
+
     @ti.func
     def _block_code(self, brick, voxel):
         pair = self._blocks[brick, voxel >> 1]
@@ -729,7 +795,18 @@ class SparseSmokeScene(_OrbitScene):
     def _sample_voxel(self, brick, voxel, with_color: ti.template()):
         sample = ti.Vector.zero(ti.f32, 4)
         if ti.static(self._direct):
-            if ti.static(with_color and self._value_channels == 4):
+            if ti.static(self._shared_rows):
+                values = self._values[brick, voxel]
+                if (values != 0).any():
+                    for c in ti.static(range(4)):
+                        if ti.static(with_color or c == 3):
+                            column = ti.static(self._gpu_schema[c])
+                            sample[c] = self._gpu_defaults[c]
+                            if ti.static(column >= 0):
+                                sample[c] = ti.bit_cast(values[column], ti.f32)
+                            if ti.static(c < 3 and self._gpu_gamma != 1.):
+                                sample[c] = sample[c] ** self._gpu_gamma
+            elif ti.static(with_color and self._value_channels == 4):
                 sample = self._values[brick, voxel]
             else:
                 sample.w = self._values[brick, voxel][self._value_channels - 1]
@@ -747,8 +824,9 @@ class SparseSmokeScene(_OrbitScene):
         if ti.static(self._lighting):
             row = brick
             value = ti.Vector.zero(ti.f32, self._light_channels)
-            if ti.static(self._has_uniform_light):
+            if ti.static(self._has_uniform_light or self._shared_rows):
                 row = self._light_rows[brick]
+            if ti.static(self._has_uniform_light):
                 if row < 0:
                     value = self._uniform_light_cache[-row - 1]
             if ti.static(self._has_mixed_light):
@@ -877,7 +955,7 @@ class SparseSmokeScene(_OrbitScene):
         span_shift = 0
         if ti.static(interface_step):
             if brick >= 0:
-                if ti.static(self._native_hierarchy and self.entity_count == 1):
+                if ti.static(self._native_hierarchy and self.entity_count == 1 and not self._shared_rows):
                     first_uniform = self._regular_brick_count
                     if ti.static(self._mutable_volume):
                         first_uniform = self._uniform_leaf_start[None]

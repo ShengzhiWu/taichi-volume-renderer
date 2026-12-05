@@ -8,6 +8,8 @@ from numbers import Integral
 import numpy as np
 import taichi as ti
 
+from ._sparse_store import Brick, BrickStore
+
 
 def _cells(lower, upper, size):
     return product(*(range(a // size, (b - 1) // size + 1) for a, b in zip(lower, upper)))
@@ -19,7 +21,38 @@ def _slot(cell, ratio):
 
 
 def _dense(brick):
-    return isinstance(brick, tuple) and isinstance(brick[0], tuple)
+    return isinstance(brick, Brick) or isinstance(brick, tuple) and isinstance(brick[0], tuple)
+
+
+@ti.kernel
+def _transform(field: ti.template(), data: ti.types.ndarray(dtype=ti.f32, ndim=3),
+               rows: ti.types.ndarray(dtype=ti.i32, ndim=1), constants: ti.types.ndarray(dtype=ti.f32, ndim=2),
+               flags: ti.types.ndarray(dtype=ti.i32, ndim=1), density: ti.template(),
+               colors: ti.template(), output: ti.template()):
+    for i, slot in ti.ndrange(rows.shape[0], data.shape[1]):
+        row = rows[i]
+        value = ti.Vector.zero(ti.f32, field.n)
+        for c in ti.static(range(field.n)):
+            if ti.static(output):
+                value[c] = data[i, slot, c]
+                if ti.static(c in colors):
+                    rho = data[i, slot, density]
+                    value[c] = value[c] / rho if rho > 0. else 0.
+            else:
+                if row < 0:
+                    data[i, slot, c] = constants[~row, c]
+                else:
+                    v = field[row, slot][c]
+                    if ti.static(c in colors):
+                        v *= field[row, slot][density]
+                    data[i, slot, c] = v
+        if ti.static(output):
+            field[row, slot] = value
+            if (value != 0.).any():
+                ti.atomic_or(flags[i], 1)
+        elif ti.static(density >= 0):
+            if data[i, slot, density] < 0.:
+                ti.atomic_or(flags[0], 1)
 
 
 @ti.kernel
@@ -48,7 +81,7 @@ def _convolve_axis(source: ti.types.ndarray(dtype=ti.f32, ndim=3),
         target[row, slot, channel] = result
 
 
-def gaussian_blur(bricks, brick_sizes, *, fields, mode, sigma, truncate=3.):
+def gaussian_blur(bricks, brick_sizes, *, fields, mode, sigma, truncate=3., store=None):
     """Return a blurred direct-value brick tree, preserving its level sizes.
 
     Missing nodes are zero. A constant input region remains compact only
@@ -84,6 +117,8 @@ def gaussian_blur(bricks, brick_sizes, *, fields, mode, sigma, truncate=3.):
     decoded = {}
 
     def samples(brick):
+        if isinstance(brick, Brick):
+            return brick
         key = id(brick)
         if key not in decoded:
             decoded[key] = np.asarray(brick, dtype=np.float32).reshape(dense_shape)
@@ -106,6 +141,8 @@ def gaussian_blur(bricks, brick_sizes, *, fields, mode, sigma, truncate=3.):
         if brick is None:
             return value == air
         if _dense(brick):
+            if isinstance(brick, Brick):
+                return False
             key = id(brick)
             if key not in decoded:
                 samples(brick)
@@ -221,16 +258,23 @@ def gaussian_blur(bricks, brick_sizes, *, fields, mode, sigma, truncate=3.):
     lookup.cache_clear()
 
     shape = (len(origins), side**3, channels)
-    initial = np.empty(shape, dtype=np.float32)
-    for row, values in enumerate(source_rows):
-        initial[row].reshape(dense_shape)[...] = values
+    host = store is None
+    if host:
+        store = BrickStore.shared(channels, np.float32, False, side**3)
+        indices = [i for i, row in enumerate(source_rows) if isinstance(row, np.ndarray)]
+        dense = store.reserve(len(indices))
+        if indices:
+            store.transfer(dense, np.stack([source_rows[i] for i in indices]).reshape(-1, *shape[1:]))
+            for i, row in zip(indices, dense):
+                source_rows[i] = row
+    for row in source_rows:
+        if not isinstance(row, Brick):
+            constant_ids.setdefault(row, ~len(constant_ids))
     constants = np.asarray(list(constant_ids), dtype=np.float32)
     if density is not None:
-        if np.any(initial[..., density] < 0.) or np.any(constants[..., density] < 0.):
+        if np.any(constants[..., density] < 0.):
             raise ValueError("Gaussian blur requires nonnegative density")
-        for channel in colors:
-            initial[..., channel] *= initial[..., density]
-            constants[..., channel] *= constants[..., density]
+        constants[:, colors] *= constants[:, density, None]
 
     taps = np.arange(-radius, radius + 1, dtype=np.float64)
     weights = np.exp(-.5 * (taps / sigma)**2)
@@ -240,30 +284,31 @@ def gaussian_blur(bricks, brick_sizes, *, fields, mode, sigma, truncate=3.):
     gpu_constants = ti.ndarray(ti.f32, shape=constants.shape)
     gpu_links = ti.ndarray(ti.i32, shape=links.shape)
     gpu_weights = ti.ndarray(ti.f32, shape=weights.shape)
-    source.from_numpy(initial)
     gpu_constants.from_numpy(constants)
     gpu_links.from_numpy(links)
     gpu_weights.from_numpy(weights)
+    result = store.reserve(len(origins))
+    ids = np.asarray([row.row if isinstance(row, Brick) else constant_ids[row] for row in source_rows], np.int32)
+    density = -1 if density is None else density
+    colors = tuple(colors)
+    invalid = np.zeros(1, np.int32)
+    _transform(store.field, source, ids, gpu_constants, invalid, density, colors, False)
+    if invalid[0]:
+        raise ValueError("Gaussian blur requires nonnegative density")
     for axis in range(3):
         _convolve_axis(source, target, gpu_constants, gpu_links, gpu_weights, axis, side)
         source, target = target, source
-    blurred = source.to_numpy()
-    if colors:
-        rho = blurred[..., density]
-        occupied = rho > 0.
-        empty = ~occupied
-        for channel in colors:
-            component = blurred[..., channel]
-            np.divide(component, rho, out=component, where=occupied)
-            np.copyto(component, 0., where=empty)
-    nonempty = np.any(blurred, axis=(1, 2))
+    flags = np.zeros(len(result), np.int32)
+    _transform(store.field, source, np.asarray([row.row for row in result], np.int32),
+               gpu_constants, flags, density, colors, True)
+    rows = {i: result[i] for i in np.flatnonzero(flags)}
+    if host:
+        rows = {i: tuple(map(tuple, value.tolist())) for i, value in zip(rows, store.transfer(list(rows.values())))}
 
     def fill(node):
         if isinstance(node, dict):
             children = {slot: value for slot, child in node.items() if (value := fill(child)) is not None}
             return children or None
-        if isinstance(node, int):
-            return tuple(zip(*blurred[node].T.tolist())) if nonempty[node] else None
-        return node
+        return rows.get(node) if isinstance(node, int) else node
 
     return {root: value for root, node in planned.items() if (value := fill(node)) is not None}

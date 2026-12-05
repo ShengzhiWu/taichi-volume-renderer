@@ -9,33 +9,9 @@ from operator import index
 
 import numpy as np
 
-from .materials import cluster_materials
-from .math import rotation_quaternion_to_matrix
+from .materials import _copy_rgba, cluster_materials, renderer_materials, renderer_pose
 from .sparse_data import BrickHierarchy, Entity, SparseVolumeData
 from .vxb import VxbScene, _open_vxb, _read_exact, _vxb_writer, open_vxb_animation, save_vxb
-
-
-_NORMAL_FIELDS = ("normal_x", "normal_y", "normal_z")
-_EMISSION_FIELDS = ("emission_r", "emission_g", "emission_b")
-
-
-def _optical_columns(schema):
-    fields = {field.name: (index, field.type) for index, field in enumerate(schema)}
-    columns = {}
-    for name in ("r", "g", "b", "density", "ior") + _NORMAL_FIELDS + _EMISSION_FIELDS:
-        if name in fields:
-            index, kind = fields[name]
-            if kind != "f32":
-                raise ValueError(f"VXB rendering field {name!r} must use f32")
-            columns[name] = index
-    return columns
-
-
-def _copy_rgba(target, rows, columns, density):
-    target[...] = (1., 1., 1., density)
-    for channel, name in enumerate(("r", "g", "b", "density")):
-        if name in columns:
-            target[..., channel] = rows[..., columns[name]]
 
 
 def _skip_mixed(stream, size):
@@ -241,46 +217,10 @@ def build_vxb_frame(scene, density):
 
 
 def _build_volume(fields, materials, sizes, camera, read_roots, density, *, packed_indices):
-    columns = _optical_columns(fields)
-    indexed = materials is not None
-    normal_columns = [columns[name] for name in _NORMAL_FIELDS if name in columns]
-    emission_columns = [columns[name] for name in _EMISSION_FIELDS if name in columns]
-    if normal_columns and len(normal_columns) != 3:
-        raise ValueError("VXB interface normals require normal_x, normal_y, and normal_z")
-    if emission_columns and len(emission_columns) != 3:
-        raise ValueError("VXB emission requires emission_r, emission_g, and emission_b")
-    if indexed and len(materials) > 65536:
-        raise ValueError("The sparse renderer supports at most 65536 indexed VXB materials")
-    if not indexed and ("ior" in columns or normal_columns or emission_columns):
-        raise ValueError("VXB refraction, interface normals, and emission currently require indexed material rows")
+    columns, optics = renderer_materials(fields, materials, density)
     data = _load_bricks(read_roots, sizes, materials, columns, density, packed_indices=packed_indices)
-    palette = indices = normals = emission = None
-    if indexed:
-        rows = np.asarray(materials, dtype=np.float32)
-        palette = np.zeros((65536, 4), dtype=np.float32)
-        _copy_rgba(palette[1:len(rows)], rows[1:], columns, density)
-        if "ior" in columns:
-            indices = np.ones(65536, dtype=np.float32)
-            indices[1:len(rows)] = rows[1:, columns["ior"]]
-            if np.all(indices == 1.):
-                indices = None
-        if normal_columns:
-            vectors = rows[1:, normal_columns]
-            if np.any(vectors):
-                normals = np.zeros((65536, 3), dtype=np.float32)
-                normals[1:len(rows)] = vectors
-        if emission_columns:
-            values = rows[1:, emission_columns]
-            if np.any(values):
-                emission = np.zeros((65536, 3), dtype=np.float32)
-                emission[1:len(rows)] = values
-    if camera is not None:
-        quaternion = np.asarray(camera.rotation)
-        quaternion /= np.max(np.abs(quaternion))
-        rotation = rotation_quaternion_to_matrix(quaternion[[3, 0, 1, 2]] / np.linalg.norm(quaternion))
-        rotation[:, 2] *= -1  # The renderer's saved pose stores its forward vector in column 2.
-        data.player_pose = (np.asarray(camera.position), rotation)
-    return data, palette, indices, normals, emission
+    data.player_pose = renderer_pose(camera)
+    return data, *optics
 
 
 def export_canvas(canvas, *, camera=None, mode=None, max_materials=None):
@@ -289,9 +229,18 @@ def export_canvas(canvas, *, camera=None, mode=None, max_materials=None):
 
 def _canvas_vxb_scenes(canvases, camera, mode, max_materials):
     def snapshots():
+        from .animation import _difference
+
+        previous, bricks = {}, {}
         for canvas in canvases:
+            roots = canvas.bricks
+            changes = _difference(previous, roots)
+            values = iter(canvas._host_rows([row for row in changes.values() if row is not None]))
+            bricks = canvas._update(bricks, ((root, slot, None if row is None else next(values))
+                                             for (root, slot), row in changes.items()))
             rows = canvas.material_table.rows if canvas.material_table is not None else None
-            yield VxbScene(canvas.fields, rows, canvas.brick_sizes, canvas.bricks, camera)
+            previous = roots
+            yield VxbScene(canvas.fields, rows, canvas.brick_sizes, bricks, camera)
 
     return convert_vxb_scenes(snapshots(), mode, max_materials)
 
@@ -307,8 +256,9 @@ def canvas_vxb_writer(path, canvas, camera, fps):
     with _vxb_writer(path, export_canvas(canvas, camera=camera), fps) as write_frame:
         def write_changes(changes):
             replacements = {}
-            for (root, slot), value in changes.items():
-                replacements.setdefault(root, {})[slot] = air if value is None else value
+            values = iter(canvas._host_rows([row for row in changes.values() if row is not None]))
+            for (root, slot), row in changes.items():
+                replacements.setdefault(root, {})[slot] = air if row is None else next(values)
             write_frame(replacements, replacements=True)
 
         yield write_changes

@@ -5,6 +5,7 @@ from numbers import Integral
 import numpy as np
 import taichi as ti
 from ._sparse_gaussian import gaussian_blur
+from ._sparse_store import Brick, BrickStore
 from .math import compute_covariance_inv, rotation_matrix_to_quaternion, rotation_quaternion_to_matrix, quaternion_multiply
 from .materials import MaterialTable, normalize_material_row, validate_material_fields
 
@@ -615,6 +616,78 @@ def gaussian_splatting(  # Render Gaussian splatting data (Tested with data expo
         opacities)
 
 
+@ti.func
+def _coverage(segments: ti.template(), links: ti.template(), start, stop, point, soft: ti.template()):
+    coverage = 0.
+    for job in range(start, stop):
+        i = links[job]
+        a = ti.Vector([segments[i, 0], segments[i, 1], segments[i, 2]])
+        d = ti.Vector([segments[i, 3], segments[i, 4], segments[i, 5]]) - a
+        r = segments[i, 6]
+        p = point - a
+        t = ti.min(1., ti.max(0., p.dot(d) / ti.max(d.norm_sqr(), 1e-12)))
+        distance = (p - t * d).norm_sqr()
+        if ti.static(soft):
+            alpha = ti.min(1., 2. * r, ti.max(0., r + .5 - ti.sqrt(distance)))
+            coverage = ti.max(coverage, ti.floor(255. * alpha + .5) / 255.)
+        elif distance <= r * r:
+            coverage = 1.
+            break
+    return coverage
+
+
+@ti.kernel
+def _paint(field: ti.template(), jobs: ti.types.ndarray(dtype=ti.i32, ndim=2),
+           material: ti.types.ndarray(ndim=1), data: ti.types.ndarray(), links: ti.types.ndarray(dtype=ti.i32, ndim=1),
+           low: ti.types.vector(3, ti.i32), high: ti.types.vector(3, ti.i32),
+           indexed: ti.template(), operation: ti.template(), soft: ti.template()):
+    for j, slot in ti.ndrange(jobs.shape[0], field.shape[1]):
+        value = field[jobs[j, 0], slot]
+        for lane in ti.static(range(2 if indexed else 1)):
+            voxel = slot * (2 if ti.static(indexed) else 1) + lane
+            coverage = 0.
+            offset = ti.Vector.zero(ti.i32, 3)
+            if ti.static(operation == "hits"):
+                coverage = ti.cast(data[jobs[j, 2], voxel] <= jobs[j, 3], ti.f32)
+            else:
+                xyz = ti.Vector([jobs[j, 2], jobs[j, 3], jobs[j, 4]])
+                xyz += ti.Vector([voxel & 7, (voxel >> 3) & 7, voxel >> 6])
+                if ti.static(operation == "line"):
+                    coverage = _coverage(data, links, jobs[j, 5], jobs[j, 6], ti.cast(xyz, ti.f32) + .5, soft >= 0)
+                else:
+                    offset = xyz - low
+                    coverage = ti.cast((xyz >= low).all() and (xyz < high).all(), ti.f32)
+            if coverage > 0.:
+                if ti.static(indexed):
+                    shift = 16 * lane
+                    value = (value & ~(ti.u32(65535) << shift)) | (material[0] << shift)
+                else:
+                    for c in ti.static(range(field.n)):
+                        if ti.static(operation == "patch"):
+                            value[c] = data[offset.z, offset.y, offset.x, c]
+                        else:
+                            value[c] = material[c]
+                    if ti.static(soft >= 0):
+                        value[soft] = material[soft] * coverage
+        field[jobs[j, 1], slot] = value
+
+
+@ti.kernel
+def _row_activity(field: ti.template(), ids: ti.types.ndarray(dtype=ti.i32, ndim=1),
+                  flags: ti.types.ndarray(dtype=ti.i32, ndim=1), indexed: ti.template()):
+    for i in range(ids.shape[0]):
+        flags[i] = 0
+        for slot in range(field.shape[1]):
+            value = field[ids[i], slot]
+            if ti.static(not indexed):
+                if (value != 0).any():
+                    flags[i] = 1
+                    break
+            elif value != 0:
+                flags[i] = 1
+                break
+
+
 class SparseCanvas:
     """Paint in world voxel coordinates using material indices or channel values."""
 
@@ -630,6 +703,10 @@ class SparseCanvas:
         self._mode = mode
         self._material_table = material_table
         validate_material_fields(self._fields)
+        if material_table is not None and len(material_table.rows) > 65536:
+            raise ValueError("Indexed canvases support at most 65536 materials")
+        dtype = np.float32 if mode == "direct" and all(f.type == "f32" for f in self.fields) else np.uint32
+        self._store = BrickStore.shared(len(self.fields) if mode == "direct" else 1, dtype, mode == "indexed")
         self._roots = {}
         self._changes = None
 
@@ -678,24 +755,59 @@ class SparseCanvas:
     def _leaf_slot(x, y, z):
         return (x // 4, y // 4, z // 4), x % 4 + 4 * (y % 4 + 4 * (z % 4))
 
-    def _encode(self, voxels):
-        if not voxels.any():
-            return None
-        if self.mode == "direct":
-            return tuple(map(tuple, voxels.reshape(-1, len(self.fields)).tolist()))
-        return tuple(voxels.ravel().tolist())
+    def _pack(self, data):
+        data = np.asarray(data, dtype=object)
+        if self._store.dtype == np.float32:
+            return data.astype(np.float32)
+        if self.mode == "indexed":
+            return data.astype(np.uint32)
+        return np.stack([np.asarray(data[..., c], dtype={"f32": np.float32, "i32": np.int32,
+                                                         "bool": np.uint32}[f.type]).view(np.uint32)
+                         for c, f in enumerate(self.fields)], axis=-1)
 
-    def _leaf_values(self, root, slot):
-        values = self._roots.get(root, {}).get(slot)
-        if self.mode == "direct":
-            shape = (8, 8, 8, len(self.fields))
-            if values is None or not isinstance(values[0], tuple):
-                return np.broadcast_to(np.asarray(self._air if values is None else values, dtype=object),
-                                       shape).copy()
-            return np.array(values, dtype=object).reshape(shape)
-        if isinstance(values, Integral) or values is None:
-            return np.full((8, 8, 8), values or 0, dtype=np.int64)
-        return np.array(values, dtype=np.int64).reshape((8, 8, 8))
+    def _host_rows(self, rows):
+        values = self._store.transfer(rows)
+        if self.mode == "indexed":
+            return list(map(tuple, values.view(np.uint16).tolist()))
+        if self._store.dtype == np.uint32:
+            decoded = np.empty(values.shape, dtype=object)
+            for i, f in enumerate(self.fields):
+                channel = values[..., i]
+                dtype = {"f32": np.float32, "i32": np.int32, "bool": np.uint32}[f.type]
+                decoded[..., i] = channel.astype(bool) if f.type == "bool" else channel.view(dtype)
+            values = decoded
+        return [tuple(map(tuple, row.tolist())) for row in values]
+
+    def _upload(self, changes):
+        raw = {key: value for key, value in changes.items() if value is not None and not isinstance(value, Brick)}
+        if not raw:
+            return changes
+        rows = self._store.reserve(len(raw))
+        values = [leaf if isinstance(leaf, tuple) and (len(leaf) == 512 if self.mode == "indexed"
+                                                     else isinstance(leaf[0], tuple)) else (leaf,) * 512
+                  for leaf in raw.values()]
+        data = (np.asarray(values, dtype=np.uint16).view(np.uint32) if self.mode == "indexed" else self._pack(values))
+        self._store.transfer(rows, data)
+        return {**changes, **dict(zip(raw, rows))}
+
+    def _paint_rows(self, specs, material, operation, *, data=None, links=None, low=(0, 0, 0), high=(0, 0, 0), soft=-1,
+                    keep_empty=False):
+        if not specs:
+            return ()
+        rows = self._store.reserve(len(specs))
+        indexed = self.mode == "indexed"
+        jobs = [(self._roots.get(root, {}).get(slot), row.row, *args)
+                for (root, slot, args), row in zip(specs, rows)]
+        jobs = np.asarray([(old.row if old else 0, *rest) for old, *rest in jobs], dtype=np.int32)
+        empty = np.zeros(1, np.int32)
+        _paint(self._store.field, jobs, self._pack(material), data if data is not None else empty,
+               links if links is not None else empty, low, high, indexed, operation, soft)
+        if not keep_empty:
+            ids = np.asarray([row.row for row in rows], dtype=np.int32)
+            flags = np.empty(len(rows), np.int32)
+            _row_activity(self._store.field, ids, flags, indexed)
+            return [row if active else None for row, active in zip(rows, flags)]
+        return rows
 
     @staticmethod
     def _update(roots, updates):
@@ -735,36 +847,59 @@ class SparseCanvas:
                 or values.ndim != 4 or values.shape[-1] != len(self.fields)):
             raise ValueError("Expected an integer XYZ origin and a ZYXC channel array")
         rows = [self._paint_value(row) for row in values.reshape(-1, len(self.fields))]
-        block = np.asarray(rows, dtype=object).reshape(values.shape)
+        block = self._pack(rows).reshape(values.shape)
         self._paint_box(origin, origin + values.shape[2::-1], None, block)
 
-    def _paint_box(self, low, high, value, block=None):
+    def _paint_box(self, low, high, material, block=None):
         if np.any(high <= low):
             return
-        full = (value,) * 512 if (any(value) if isinstance(value, tuple) else value) else None
-        updates = []
+        coords = product(*(range(a // 8, (b + 7) // 8) for a, b in zip(low, high)))
+        specs = [(*self._leaf_slot(*coord), tuple(axis * 8 for axis in coord)) for coord in coords]
         aligned = block is None and not np.any(low % 8) and not np.any(high % 8)
-        for coord in product(*(range(a // 8, (b + 7) // 8) for a, b in zip(low, high))):
-            root, slot = self._leaf_slot(*coord)
-            values = full
-            if not aligned:
-                origin = np.array(coord) * 8
-                start, stop = np.maximum(low - origin, 0), np.minimum(high - origin, 8)
-                voxels = self._leaf_values(root, slot)
-                if block is not None:
-                    offset = origin - low
-                    value = block[tuple(slice(a, b) for a, b in zip((start + offset)[::-1],
-                                                                    (stop + offset)[::-1]))]
-                voxels[tuple(slice(a, b) for a, b in zip(start[::-1], stop[::-1]))] = value
-                values = self._encode(voxels)
-            updates.append((root, slot, values))
+        air = material == self._air
+        if aligned and air:
+            rows = [None] * len(specs)
+        else:
+            value = self._air if block is not None else material
+            rows = self._paint_rows(specs, np.atleast_1d(value), "box" if block is None else "patch",
+                                    data=block, low=low, high=high, keep_empty=aligned and not air)
+        self._replace(specs, rows)
+
+    def draw_segments(self, segments, *, material, antialias=False):
+        """Paint round-ended segments from start XYZ, end XYZ, and radius rows."""
+        self._require_active()
+        segments = np.ascontiguousarray(segments, dtype=np.float32)
+        if segments.ndim != 2 or segments.shape[1] != 7 or not np.isfinite(segments).all() or np.any(segments[:, 6] <= 0):
+            raise ValueError("Expected an N by 7 array of finite segments with positive radii")
+        value = self._paint_value(material)
+        density = next((i for i, field in enumerate(self.fields) if field.name == "density"), -1)
+        if antialias and (density < 0 or self._store.dtype != np.float32):
+            raise ValueError("Antialiasing requires direct f32 fields including density")
+        cells = {}
+        for i, (a, b, r) in enumerate(zip(segments[:, :3], segments[:, 3:6], segments[:, 6])):
+            r += .5 if antialias else 0.
+            low = np.floor((np.minimum(a, b) - r) / 8).astype(int)
+            high = np.floor((np.maximum(a, b) + r) / 8).astype(int)
+            for coord in product(*(range(x, y + 1) for x, y in zip(low, high))):
+                cells.setdefault(coord, []).append(i)
+        specs, links = [], []
+        for coord, indices in cells.items():
+            args = (*(axis * 8 for axis in coord), len(links), len(links) + len(indices))
+            specs.append((*self._leaf_slot(*coord), args))
+            links.extend(indices)
+        rows = self._paint_rows(specs, np.atleast_1d(value), "line", data=segments,
+                                links=np.asarray(links, np.int32), soft=density if antialias else -1)
+        self._replace(specs, rows)
+
+    def _replace(self, specs, rows):
+        updates = [(root, slot, row) for (root, slot, _), row in zip(specs, rows)]
         self._roots = self._update(self._roots, updates)
         if self._changes is not None:
-            self._changes.update(((root, slot), values) for root, slot, values in updates)
+            self._changes.update(((root, slot), row) for root, slot, row in updates)
 
     @property
     def bricks(self):
-        """Return the read-only brick hierarchy. Uniform leaves store one value."""
+        """Return the brick layout with references to device rows. Treat it as read-only."""
         self._require_active()
         return self._roots
 
@@ -772,7 +907,7 @@ class SparseCanvas:
         """Return a blurred copy of this direct-value canvas."""
         self._require_active()
         roots = gaussian_blur(self._roots, self.brick_sizes, fields=self.fields,
-                              mode=self.mode, sigma=sigma, truncate=truncate)
+                              mode=self.mode, sigma=sigma, truncate=truncate, store=self._store)
         return self._fork(roots)
 
     def to_vxb_scene(self, *, camera=None, mode=None, max_materials=None):
@@ -780,102 +915,3 @@ class SparseCanvas:
         from .vxb_scene import export_canvas
 
         return export_canvas(self, camera=camera, mode=mode, max_materials=max_materials)
-
-
-@ti.data_oriented
-class SparseLineCanvas:
-    """A voxel line canvas with lazily allocated 8-cubed bricks.
-
-    Initialize Taichi with a sparse-capable backend before creating it.
-    Bounds are in world brick coordinates, with an exclusive upper bound.
-    """
-
-    def __init__(self, lower, upper, *, antialias=False):
-        self.lower = tuple(map(int, lower))
-        self.extent = tuple(int(b) - a for a, b in zip(self.lower, upper))
-        if len(self.lower) != 3 or len(self.extent) != 3 or min(self.extent) <= 0:
-            raise ValueError("Expected a nonempty 3D brick range")
-
-        self._antialias = antialias
-        self._values_per_brick = 512 if antialias else 16
-        self._values = ti.field(ti.u8 if antialias else ti.u32)
-        self._cursor = ti.field(ti.i32)
-        fields = ti.FieldsBuilder()
-        sectors = tuple((n + 15) // 16 for n in self.extent)
-        self._leaf = fields.pointer(ti.ijk, sectors).pointer(ti.ijk, 16)
-        self._leaf.dense(ti.l, self._values_per_brick).place(self._values)
-        fields.place(self._cursor)
-        self._tree = fields.finalize()
-
-    def draw_segments(self, segments):
-        """Draw round-ended segments in voxel units, as rows of start, end and radius."""
-        segments = np.ascontiguousarray(segments, dtype=np.float32)
-        if segments.ndim != 2 or segments.shape[1] != 7:
-            raise ValueError("Expected an N by 7 segment array")
-        if not np.isfinite(segments).all() or np.any(segments[:, 6] <= 0):
-            raise ValueError("Segments need finite coordinates and positive radii")
-        if len(segments):
-            self._draw_segments(segments)
-
-    @ti.kernel
-    def _draw_segments(self, segments: ti.types.ndarray(dtype=ti.f32, ndim=2)):
-        offset = ti.Vector(self.lower) * 8
-        extent = ti.Vector(self.extent) * 8
-        for i in range(segments.shape[0]):
-            start = ti.Vector([segments[i, 0], segments[i, 1], segments[i, 2]])
-            end = ti.Vector([segments[i, 3], segments[i, 4], segments[i, 5]])
-            radius = segments[i, 6]
-            reach = radius + ti.static(0.5 if self._antialias else 0.0)
-            delta = end - start
-            length_sq = delta.dot(delta)
-            low = ti.max(ti.Vector.zero(ti.i32, 3),
-                         ti.cast(ti.floor(ti.min(start, end) - reach), ti.i32) - offset)
-            high = ti.min(extent, ti.cast(ti.ceil(ti.max(start, end) + reach), ti.i32) - offset)
-            for x, y, z in ti.ndrange((low.x, high.x), (low.y, high.y), (low.z, high.z)):
-                voxel = ti.Vector([x, y, z])
-                point = ti.cast(voxel + offset, ti.f32) + .5
-                relative = point - start
-                t = ti.min(1., ti.max(0., relative.dot(delta) / ti.max(length_sq, 1e-12)))
-                distance_sq = (relative - t * delta).norm_sqr()
-                local = (x & 7) + 8 * ((y & 7) + 8 * (z & 7))
-                if ti.static(self._antialias):
-                    # Approximate coverage by a one-voxel linear transition.
-                    coverage = ti.min(1., 2. * radius, ti.max(0., reach - ti.sqrt(distance_sq)))
-                    value = ti.cast(255. * coverage + .5, ti.u8)
-                    if value:
-                        ti.atomic_max(self._values[x // 8, y // 8, z // 8, local], value)
-                elif distance_sq <= radius * radius:
-                    ti.atomic_or(self._values[x // 8, y // 8, z // 8, local >> 5],
-                                 ti.u32(1) << (local & 31))
-
-    def read_bricks(self):
-        """Return world brick coordinates and per-brick occupancy or coverage.
-
-        Binary bricks return 16 packed uint32 words. With antialias=True,
-        each brick returns 512 uint8 coverage values, with 255 fully covered.
-        """
-        count = self._count_bricks()
-        coords = np.empty((count, 3), dtype=np.int32)
-        values = np.empty((count, self._values_per_brick),
-                          dtype=np.uint8 if self._antialias else np.uint32)
-        if count:
-            self._cursor[None] = 0
-            self._read_bricks(coords, values)
-        return coords, values
-
-    @ti.kernel
-    def _count_bricks(self) -> ti.i32:
-        count = 0
-        for brick in ti.grouped(self._leaf):
-            count += 1
-        return count
-
-    @ti.kernel
-    def _read_bricks(self, coords: ti.types.ndarray(dtype=ti.i32, ndim=2),
-                     values: ti.types.ndarray(ndim=2)):
-        for brick in ti.grouped(self._leaf):
-            row = ti.atomic_add(self._cursor[None], 1)
-            for axis in ti.static(range(3)):
-                coords[row, axis] = brick[axis] + self.lower[axis]
-            for index in range(self._values_per_brick):
-                values[row, index] = self._values[brick.x, brick.y, brick.z, index]

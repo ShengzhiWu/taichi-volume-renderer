@@ -94,3 +94,73 @@ def cluster_materials(materials, frequencies, count):
     model.fit(rows, sample_weight=weights)
     used, remap = np.unique(model.labels_, return_inverse=True)
     return model.cluster_centers_[used], remap
+
+
+_NORMAL_FIELDS = ("normal_x", "normal_y", "normal_z")
+_EMISSION_FIELDS = ("emission_r", "emission_g", "emission_b")
+
+
+def _optical_columns(schema):
+    fields = {field.name: (index, field.type) for index, field in enumerate(schema)}
+    columns = {}
+    for name in ("r", "g", "b", "density", "ior") + _NORMAL_FIELDS + _EMISSION_FIELDS:
+        if name in fields:
+            index, kind = fields[name]
+            if kind != "f32":
+                raise ValueError(f"VXB rendering field {name!r} must use f32")
+            columns[name] = index
+    return columns
+
+
+def _copy_rgba(target, rows, columns, density):
+    target[...] = (1., 1., 1., density)
+    for channel, name in enumerate(("r", "g", "b", "density")):
+        if name in columns:
+            target[..., channel] = rows[..., columns[name]]
+
+
+def renderer_materials(fields, materials, density):
+    columns = _optical_columns(fields)
+    indexed = materials is not None
+    normal_columns = [columns[name] for name in _NORMAL_FIELDS if name in columns]
+    emission_columns = [columns[name] for name in _EMISSION_FIELDS if name in columns]
+    if normal_columns and len(normal_columns) != 3:
+        raise ValueError("VXB interface normals require normal_x, normal_y, and normal_z")
+    if emission_columns and len(emission_columns) != 3:
+        raise ValueError("VXB emission requires emission_r, emission_g, and emission_b")
+    if indexed and len(materials) > 65536:
+        raise ValueError("The sparse renderer supports at most 65536 indexed VXB materials")
+    if not indexed and ("ior" in columns or normal_columns or emission_columns):
+        raise ValueError("VXB refraction, interface normals, and emission currently require indexed material rows")
+    palette = indices = normals = emission = None
+    if indexed:
+        rows = np.asarray(materials, dtype=np.float32)
+        palette = np.zeros((65536, 4), dtype=np.float32)
+        _copy_rgba(palette[1:len(rows)], rows[1:], columns, density)
+        if "ior" in columns:
+            indices = np.ones(65536, dtype=np.float32)
+            indices[1:len(rows)] = rows[1:, columns["ior"]]
+            if np.all(indices == 1.):
+                indices = None
+        if normal_columns:
+            vectors = rows[1:, normal_columns]
+            if np.any(vectors):
+                normals = np.zeros((65536, 3), dtype=np.float32)
+                normals[1:len(rows)] = vectors
+        if emission_columns:
+            values = rows[1:, emission_columns]
+            if np.any(values):
+                emission = np.zeros((65536, 3), dtype=np.float32)
+                emission[1:len(rows)] = values
+    return columns, (palette, indices, normals, emission)
+
+
+def renderer_pose(camera):
+    from .math import rotation_quaternion_to_matrix
+
+    if camera is not None:
+        quaternion = np.asarray(camera.rotation)
+        quaternion /= np.max(np.abs(quaternion))
+        rotation = rotation_quaternion_to_matrix(quaternion[[3, 0, 1, 2]] / np.linalg.norm(quaternion))
+        rotation[:, 2] *= -1  # The renderer's saved pose stores its forward vector in column 2.
+        return (np.asarray(camera.position), rotation)
