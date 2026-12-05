@@ -7,9 +7,6 @@ from pathlib import Path
 
 import numpy as np
 
-from .canvas import SparseCanvas
-
-
 class CanvasAnimation(ABC):
     """An animation with a fixed initial canvas and sequential frame access."""
 
@@ -43,8 +40,8 @@ class CanvasAnimation(ABC):
             yield self.initial
         for changes in frames:
             changes = self._initial._upload(changes)
-            roots = SparseCanvas._update(roots, ((root, slot, values)
-                                                for (root, slot), values in changes.items()))
+            roots = self._initial._apply(roots, ((root, slot, values)
+                                               for (root, slot), values in changes.items()))
             yield self._initial._fork(roots)
 
 
@@ -83,6 +80,9 @@ class _EditableAnimation(CanvasAnimation):
         elif (tuple((field.name, field.type) for field in canvas.fields)
               != tuple((field.name, field.type) for field in self._initial.fields)):
             raise ValueError("Direct frames must have the same channel names, types and order")
+        if (canvas._store is not self._initial._store or canvas.brick_sizes != self._initial.brick_sizes
+                or canvas._import_layout is not None or self._initial._import_layout is not None):
+            raise ValueError("Append requires canvases with the same drawing store and brick layout")
         roots = canvas._roots
         self.finish_frame()
         return self._edit(roots, _difference(self._tail, roots))
@@ -128,7 +128,8 @@ class ComputedAnimation(_EditableAnimation):
     def save_vxb(self, path, *, camera=None, fps=24., mode=None, max_materials=None):
         from .vxb_scene import canvas_vxb_writer
 
-        if max_materials is not None or (mode is not None and mode != self.mode):
+        if (self._initial._import_layout is not None or max_materials is not None
+                or mode is not None and mode != self.mode):
             return super().save_vxb(path, camera=camera, fps=fps, mode=mode, max_materials=max_materials)
         self.finish_frame()
         with canvas_vxb_writer(path, self._initial, camera, fps) as write_changes:
@@ -178,13 +179,16 @@ class VxbStreamAnimation(_EditableAnimation):
         return super()._edit(roots, changes)
 
     def _store(self, changes):
-        self._writer(changes)
+        self._writer(self._editor if self._initial._import_layout is not None else changes)
 
     def iter_frames(self):
         from .vxb_scene import read_canvas_bricks
 
         if not self._saved:
             raise RuntimeError("Finish writing the VXB stream before reading frames")
+        if self._initial._import_layout is not None:
+            yield from type(self._initial).iter_vxb_frames(self._path)
+            return
         def changes():
             previous = {}
             for roots in read_canvas_bricks(self._path, self._initial):

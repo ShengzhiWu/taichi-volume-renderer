@@ -9,7 +9,7 @@ import numpy as np
 from .sparse_data import SparseVolumeData
 
 
-def _columns(data, entity, axes, upward):
+def _columns(data, entity, axes, upward, channel):
     horizontal = axes[:2]
     vertical = axes[2]
     tiles = defaultdict(list)
@@ -23,7 +23,7 @@ def _columns(data, entity, axes, upward):
         width = 1 << (level - 3)
         origin = (x * width, y * width, z * width)
         bottom = origin[vertical] + (width - 1 if upward < 0 else 0)
-        if not np.any(_non_air(data.blocks[row])):
+        if not np.any(_non_air(data.blocks[row], channel)):
             continue
         for tile in product(*(range(origin[axis], origin[axis] + width) for axis in horizontal)):
             tiles[tile].append((upward * bottom, row))
@@ -39,18 +39,20 @@ def _columns(data, entity, axes, upward):
         if upward < 0:
             samples = samples[:, ::-1]
         samples = samples.reshape((-1, 64) + data.blocks.shape[2:])
-        occupied = _non_air(samples)
+        occupied = _non_air(samples, channel)
         columns = np.flatnonzero(occupied.any(axis=0))
         first = occupied[:, columns].argmax(axis=0)
         z = (8 * heights[first // 8] + first % 8) * upward + (7 if upward < 0 else 0)
         yield tile, columns, z, samples[first, columns]
 
 
-def _non_air(samples):
+def _non_air(samples, channel=None):
+    if channel is not None:
+        return (samples != 0).any(axis=-1) if channel < 0 else samples[..., channel] != 0
     return samples[..., 3] != 0 if samples.ndim and samples.shape[-1] == 4 else samples != 0
 
 
-def _thicken_ground(data, depth):
+def _thicken_ground(data, depth, *, channel=None):
     """Add ground voxels to entities with vertical voxel columns while preserving entity transforms."""
     if (isinstance(depth, (bool, np.bool_))
             or not isinstance(depth, (int, np.integer)) or depth < 0):
@@ -73,7 +75,7 @@ def _thicken_ground(data, depth):
         tables[inverse, slots] = np.arange(len(coordinates), dtype=np.int32)
         entity = replace(data.entities[0], first_sector=0, end_sector=len(sectors))
         edit_data = replace(data, entities=[entity], sectors=sectors, brick_ids=tables, hierarchy=None)
-        return restore_edited_hierarchy(_thicken_ground(edit_data, depth), data.hierarchy.sizes)
+        return restore_edited_hierarchy(_thicken_ground(edit_data, depth, channel=channel), data.hierarchy.sizes)
 
     regular_count = len(data.blocks) - len(data.uniform_bricks)
     additions = []
@@ -91,7 +93,7 @@ def _thicken_ground(data, depth):
     lowest = {}
     if multiple_entities:
         for index, (entity, (axes, upward, rotation)) in enumerate(zip(data.entities, orientations)):
-            for tile, columns, z, _ in _columns(data, entity, axes, upward):
+            for tile, columns, z, _ in _columns(data, entity, axes, upward, channel):
                 centers = _world_centers(entity, tile, columns, z, axes, rotation)
                 for x, y, height in centers.tolist():
                     key = (x, y)
@@ -104,7 +106,7 @@ def _thicken_ground(data, depth):
                                  data.brick_ids[entity.first_sector:entity.end_sector]))
         lower, upper = entity.lower.copy(), entity.upper.copy()
         vertical = axes[2]
-        for tile, columns, z, values in _columns(data, entity, axes, upward):
+        for tile, columns, z, values in _columns(data, entity, axes, upward, channel):
             if multiple_entities:
                 centers = _world_centers(entity, tile, columns, z, axes, rotation)
                 keep = [lowest[x, y] == (height, index) for x, y, height in centers.tolist()]

@@ -26,6 +26,7 @@ class BrickHierarchy:
     # The root nodes come first in the same order as SparseVolumeData.sectors.
     nodes: np.ndarray
     mixed_origins: np.ndarray
+    mixed_entities: np.ndarray | None = None
 
 
 @dataclass
@@ -46,6 +47,11 @@ class SparseVolumeData:
     uniform_bricks: tuple = ()
     hierarchy: BrickHierarchy | None = None
     gpu_rows: np.ndarray | None = None
+    uniform_mixed: np.ndarray | None = None
+    material_rows: np.ndarray | None = None
+    voxel_rows: int | None = None
+    active_refraction: bool | None = None
+    valid_optical_values: bool = True
 
 
 def brick_layout(coordinates):
@@ -90,6 +96,93 @@ def brick_layout(coordinates):
                     np.asarray(lower, dtype=np.int64), np.asarray(upper, dtype=np.int64))
     return SparseVolumeData([entity], np.asarray(sectors, dtype=np.int32), None, None, None,
                             hierarchy=BrickHierarchy((root_size, brick_size), nodes, origins))
+
+
+def _write_tree(nodes, index, next_index, slot, brick, origin, sizes, write_leaf):
+    if not isinstance(brick, dict):
+        nodes[index] = slot, ~write_leaf(brick, origin, sizes[0]), 0
+        return next_index
+    count = len(brick)
+    nodes[index] = slot, next_index, count
+    child_start = next_index
+    next_index += count
+    width = sizes[1]
+    ratio = sizes[0] // width
+    for row, (child_slot, child) in enumerate(sorted(brick.items()), child_start):
+        x, y, z = child_slot % ratio, child_slot // ratio % ratio, child_slot // (ratio * ratio)
+        child_origin = (origin[0] + width * x, origin[1] + width * y, origin[2] + width * z)
+        next_index = _write_tree(nodes, row, next_index, child_slot, child, child_origin,
+                                 sizes[1:], write_leaf)
+    return next_index
+
+
+def canvas_layout(canvas, *, compact=False):
+    """Compile the renderer index without reading or copying voxel values."""
+    layers = canvas.layers
+    if canvas._import_layout is not None and not compact:
+        trees, layout = canvas._import_layout
+        if layout is not None and len(trees) == len(layers) and all(
+                tree is layer._root_data for tree, layer in zip(trees, layers)):
+            return layout
+
+    sizes = canvas.brick_sizes
+    if len(layers) == 1 and sizes == (32, 8) and canvas._import_layout is None and not compact:
+        entries = [(root, slot, brick.row) for root, children in canvas._roots.items()
+                   for slot, brick in children.items()] or [((0, 0, 0), 0, 0)]
+        if entries:
+            data = brick_layout([(4*x + slot % 4, 4*y + slot // 4 % 4, 4*z + slot // 16)
+                                 for ((x, y, z), slot, _) in entries])
+            data.gpu_rows = np.asarray([row for _, _, row in entries], np.int32)
+            leaves = data.hierarchy.nodes[:, 1] < 0
+            data.hierarchy.nodes[leaves, 1] = ~data.gpu_rows[~data.hierarchy.nodes[leaves, 1]]
+            data.entities[0].position, data.entities[0].rotation = canvas._transform
+            data.player_pose = canvas._pose
+            return data
+
+    def counts(node):
+        if not isinstance(node, dict):
+            return 1, int(node.uniform is None)
+        subtrees = [counts(child) for child in node.values()]
+        return 1 + sum(n for n, _ in subtrees), sum(n for _, n in subtrees)
+
+    roots = [(layer, sorted(layer._roots.items())) for layer in layers if layer._roots]
+    if not roots:
+        raise ValueError("Cannot render an empty sparse canvas")
+    sectors = np.asarray([coord for _, trees in roots for coord, _ in trees], dtype=np.int32)
+    counts = [counts(brick) for _, trees in roots for _, brick in trees]
+    nodes = np.empty((sum(n for n, _ in counts), 3), dtype=np.int32)
+    mixed_count = sum(n for _, n in counts)
+    entities, origins, entity_ids = [], [], []
+    mixed, uniform_rows, uniform = [], [], []
+
+    def write_leaf(brick, origin, size):
+        if brick.uniform is not None:
+            row = mixed_count + len(uniform)
+            uniform.append((size.bit_length() - 1, *(axis // size for axis in origin), row))
+            uniform_rows.append(brick.row)
+        else:
+            row = len(mixed)
+            mixed.append(brick.row)
+            origins.append(origin)
+            entity_ids.append(len(entities))
+        return row
+
+    end, next_node = 0, len(sectors)
+    for layer, trees in roots:
+        start, end = end, end + len(trees)
+        coords = sectors[start:end].astype(np.int64)
+        lower = coords.min(axis=0) * sizes[0]
+        upper = (coords.max(axis=0) + 1) * sizes[0]
+        if np.any(lower < np.iinfo(np.int32).min) or np.any(upper > np.iinfo(np.int32).max):
+            raise ValueError("Brick coordinates exceed the signed voxel coordinate range")
+        for i, (coord, brick) in enumerate(trees, start):
+            origin = tuple(axis * sizes[0] for axis in coord)
+            next_node = _write_tree(nodes, i, next_node, 0, brick, origin, sizes, write_leaf)
+        entities.append(Entity(*layer._transform, start, end, lower, upper))
+    hierarchy = BrickHierarchy(sizes, nodes, np.asarray(origins, np.int32).reshape(-1, 3),
+                               np.asarray(entity_ids, np.int32))
+    return SparseVolumeData(entities, sectors, None, None, canvas._pose, tuple(uniform), hierarchy,
+                            material_rows=np.asarray(mixed + uniform_rows, np.int32))
 
 
 def index_brick_values(blocks):

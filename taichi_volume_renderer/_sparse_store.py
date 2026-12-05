@@ -38,10 +38,11 @@ def _transfer(field: ti.template(), ids: ti.types.ndarray(dtype=ti.i32, ndim=1),
 
 
 class Brick:
-    __slots__ = ("store", "row")
+    __slots__ = ("store", "row", "uniform")
 
     def __init__(self, store, row):
         self.store, self.row = store, row
+        self.uniform = None
 
     def __del__(self):
         self.store.free.append(self.row)
@@ -66,6 +67,26 @@ class BrickStore:
         self.field = None
         self.free = []
         self.end = 1  # Permanent air row.
+
+    @classmethod
+    def from_host(cls, values, *, packed):
+        """Upload a compact decoded pool. Its original row numbers remain valid."""
+        dtype = values.dtype.type
+        channels = 1 if packed else values.shape[2]
+        store = cls(channels, dtype, packed, 512)
+        count = len(values)
+        store.end = count
+        if packed:
+            layout = ti.FieldsBuilder()
+            store.field = ti.field(ti.u32)
+            layout.dense(ti.ij, values.shape).place(store.field)
+            layout.finalize()
+            store.field.from_numpy(values)
+        else:
+            store.field = value_field(count, channels, ti.f32 if dtype == np.float32 else ti.u32)
+            for channel in range(channels):
+                store.field.get_scalar_field(channel).from_numpy(np.ascontiguousarray(values[..., channel]))
+        return store
 
     def reserve(self, count):
         capacity = 0 if self.field is None else self.field.shape[0]

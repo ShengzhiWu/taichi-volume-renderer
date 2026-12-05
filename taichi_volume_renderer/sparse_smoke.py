@@ -1,6 +1,7 @@
 """Taichi smoke ray marching over sparse 8³ voxel bricks."""
 
 from contextlib import contextmanager, nullcontext
+from dataclasses import replace
 from itertools import islice
 from pathlib import Path
 
@@ -12,7 +13,7 @@ from ._sparse_store import value_field
 from .materials import renderer_materials, renderer_pose
 from .cxw import load_cxw, packed_color_materials
 from ._ground import _thicken_ground
-from .sparse_data import SparseVolumeData, brick_layout, index_brick_values
+from .sparse_data import SparseVolumeData, brick_layout, canvas_layout, index_brick_values
 from ._smoke import (INTERFACE_ENTRY_OFFSET, REFRACTIVE_MAX_STEPS, ambient_light_parameters, apply_rgb_gamma,
                      composite_sample, crosses_refractive_interface, directional_light_parameters,
                      intersect_box, light_cache_channels, refract_at_interface,
@@ -52,8 +53,13 @@ class SparseSmokeScene(_OrbitScene):
 
     @classmethod
     def from_cxw(cls, path, *, gamma=1.0, thicken_ground=0, **options):
-        data = _thicken_ground(load_cxw(path), thicken_ground)
-        return cls(data, gamma=gamma, **options)
+        if options.get("storage") in (None, "auto", "indexed") and not {
+                "materials", "index_of_refraction", "interface_normals", "emission"} & options.keys():
+            from .canvas import SparseCanvas
+
+            canvas = SparseCanvas.from_file(path, density=options.get("density", .22), thicken_ground=thicken_ground)
+            return cls.from_canvas(canvas, gamma=gamma, **options)
+        return cls(_thicken_ground(load_cxw(path), thicken_ground), gamma=gamma, **options)
 
     @classmethod
     def from_gpu_bricks(cls, coordinates, values, **options):
@@ -82,42 +88,84 @@ class SparseSmokeScene(_OrbitScene):
                   caustics=True, caustic_photon_density=None, frame=0, **options):
         """Load a volume, optionally selecting a zero-based VXB animation frame."""
         suffix = Path(path).suffix.lower()
+        if suffix not in (".cxw", ".vdb", ".vxb"):
+            raise ValueError("Expected a .cxw, .vdb, or .vxb file")
         if frame != 0 and suffix != ".vxb":
             raise ValueError("Frame selection requires a VXB file")
         if caustic_photon_density is not None and suffix != ".vxb":
             raise ValueError("Caustic baking requires a VXB file")
         if grid_name is not None and suffix != ".vdb":
             raise ValueError("grid_name applies only to VDB files")
+        from .canvas import SparseCanvas
+
+        if options.get("storage") in (None, "auto") and not {
+                "materials", "index_of_refraction", "interface_normals", "emission"} & options.keys():
+            canvas = SparseCanvas.from_file(path, frame=frame, grid_name=grid_name,
+                                            density=options.get("density", .22), thicken_ground=thicken_ground)
+            return cls.from_canvas(canvas, caustics=caustics, caustic_photon_density=caustic_photon_density, **options)
         if suffix == ".cxw":
             return cls.from_cxw(path, thicken_ground=thicken_ground, **options)
-        if suffix == ".vxb":
-            from .vxb_scene import load_vxb_volume
-
-            data, palette, indices, normals, emission = load_vxb_volume(
-                path, density=options.get("density", .22), frame=frame)
-            data = _thicken_ground(data, thicken_ground)
-            return cls._from_vxb_data(data, palette, indices, normals, emission, caustics, caustic_photon_density,
-                                      **options)
         if suffix == ".vdb":
             from .vdb import load_vdb
 
-            data = _thicken_ground(load_vdb(path, grid_name=grid_name), thicken_ground)
-            return cls(data, **options)
-        raise ValueError("Expected a .cxw, .vdb, or .vxb file")
+            return cls(_thicken_ground(load_vdb(path, grid_name=grid_name), thicken_ground), **options)
+        from .vxb_scene import load_vxb_volume
+
+        data, *optics = load_vxb_volume(path, options.get("density", .22), frame=frame)
+        return cls._from_vxb_data(_thicken_ground(data, thicken_ground), *optics, caustics,
+                                  caustic_photon_density, **options)
 
     @classmethod
     def from_vxb_scene(cls, scene, *, thicken_ground=0, caustics=True, caustic_photon_density=None, **options):
         """Create a sparse renderer from an in-memory VxbScene."""
+        from .canvas import SparseCanvas
+
+        if options.get("storage") in (None, "auto", "direct" if scene.materials is None else "indexed"):
+            canvas = SparseCanvas.from_vxb_scene(scene, density=options.get("density", .22),
+                                                 thicken_ground=thicken_ground)
+            return cls.from_canvas(canvas, caustics=caustics, caustic_photon_density=caustic_photon_density, **options)
         from .vxb_scene import build_vxb_frame
 
         data, *optics = build_vxb_frame(scene, options.get("density", .22))
-        data = _thicken_ground(data, thicken_ground)
-        return cls._from_vxb_data(data, *optics, caustics, caustic_photon_density, **options)
+        return cls._from_vxb_data(_thicken_ground(data, thicken_ground), *optics, caustics,
+                                  caustic_photon_density, **options)
+
+    @property
+    def canvas(self):
+        """Return an independently editable snapshot of the current source canvas."""
+        if getattr(self, "_canvas", None) is None:
+            raise ValueError("This renderer was constructed without an editable canvas")
+        return self._canvas._fork()
 
     @classmethod
-    def from_canvas(cls, canvas, **options):
+    def from_canvas(cls, canvas, *, saved_camera=None, caustics=True, caustic_photon_density=None, **options):
         """Render a GPU canvas snapshot by borrowing its material rows."""
-        return next(cls.iter_canvas_frames((canvas,), **options))
+        canvas = canvas._fork()
+        optics, schema = cls._canvas_materials(canvas, options)
+        data = canvas_layout(canvas)
+        if not data.valid_optical_values:
+            raise ValueError("Direct optical values must be finite and nonnegative")
+        if saved_camera is not None:
+            data = replace(data, player_pose=renderer_pose(saved_camera))
+        scene = cls._from_vxb_data(data, *optics, caustics, caustic_photon_density,
+                                   _gpu_values=canvas._store.field, _gpu_schema=schema, **options)
+        scene._canvas = canvas
+        if scene._caustic_density is not None:
+            scene._bake_frame_caustics = (scene._canvas_refraction(data) if data.active_refraction is None
+                                          else data.active_refraction)
+        return scene
+
+    @staticmethod
+    def _canvas_materials(canvas, options):
+        if options.get("storage") not in (None, "auto", canvas.mode):
+            raise ValueError("Renderer storage must match the canvas mode")
+        table = canvas.material_table
+        columns, optics = renderer_materials(canvas.fields, table.rows if table else None, options.get("density", .22))
+        schema = tuple(columns.get(name, -1) for name in ("r", "g", "b", "density"))
+        if (len(canvas.fields), schema) == (1, (-1, -1, -1, 0)) or (
+                options.get("gamma", 1.) == 1. and (len(canvas.fields), schema) == (4, (0, 1, 2, 3))):
+            schema = None
+        return optics, schema
 
     @classmethod
     def iter_canvas_frames(cls, frames, *, saved_camera=None, caustics=True,
@@ -130,31 +178,40 @@ class SparseSmokeScene(_OrbitScene):
         if any((f._store, f.fields, f.material_table) != (first._store, first.fields, first.material_table)
                for f in frames):
             raise ValueError("Canvas frames must share a material schema")
-        if options.get("storage") not in (None, "auto", first.mode):
-            raise ValueError("Renderer storage must match the canvas mode")
-        table = first.material_table
-        columns, optics = renderer_materials(first.fields, table.rows if table else None, options.get("density", .22))
-        pose = renderer_pose(saved_camera)
-        roots = max(1, *(len(f._roots) for f in frames))
-        count = max(1, *(sum(map(len, f._roots.values())) for f in frames))
-        capacity = dict(sectors=roots, nodes=roots + count, bricks=count, mixed=count, uniform=0)
-        first._store.reserve(0)
-        schema = tuple(columns.get(name, -1) for name in ("r", "g", "b", "density"))
+        optics, schema = cls._canvas_materials(first, options)
+        if all(frame._import_layout is None and frame.brick_sizes == (32, 8) for frame in frames):
+            def counts_for(frame):
+                roots = max(1, len(frame._roots))
+                rows = max(1, sum(map(len, frame._roots.values())))
+                return roots, roots + rows, rows, rows, 0
 
-        def layouts():
-            for frame in frames:
-                entries = [(root, slot, brick.row) for root, children in frame._roots.items()
-                           for slot, brick in children.items()] or [((0, 0, 0), 0, 0)]
-                data = brick_layout([(4*x + slot % 4, 4*y + slot // 4 % 4, 4*z + slot // 16)
-                                     for ((x, y, z), slot, _) in entries])
-                data.gpu_rows = np.asarray([row for _, _, row in entries], np.int32)
-                leaves = data.hierarchy.nodes[:, 1] < 0
-                data.hierarchy.nodes[leaves, 1] = ~data.gpu_rows[~data.hierarchy.nodes[leaves, 1]]
-                data.player_pose = pose
-                yield data, optics, frame
-
-        yield from cls._replay(layouts(), capacity, caustics, caustic_photon_density,
+            counts = map(counts_for, frames)
+            layouts = map(canvas_layout, frames)
+        else:
+            layouts = [canvas_layout(frame, compact=True) for frame in frames]
+            counts = [(len(data.sectors), len(data.hierarchy.nodes), cls._row_count(data),
+                       len(data.hierarchy.mixed_origins), len(data.uniform_bricks)) for data in layouts]
+        if saved_camera is not None:
+            pose = renderer_pose(saved_camera)
+            layouts = (replace(data, player_pose=pose) for data in layouts)
+        capacity = dict(zip(("sectors", "nodes", "bricks", "mixed", "uniform"), map(max, zip(*counts))))
+        yield from cls._replay(((data, optics, frame) for data, frame in zip(layouts, frames)), capacity,
+                               caustics, caustic_photon_density,
                                _gpu_values=first._store.field, _gpu_schema=schema, **options)
+
+    @staticmethod
+    def _row_count(data):
+        if data.voxel_rows is not None:
+            return data.voxel_rows
+        if data.blocks is not None:
+            return len(data.blocks)
+        return len(data.hierarchy.mixed_origins) + len(data.uniform_bricks)
+
+    def _canvas_refraction(self, data):
+        ids = data.material_rows if data.material_rows is not None else data.gpu_rows
+        if ids is None:
+            ids = np.arange(self.brick_count, dtype=np.int32)
+        return bool(self._contains_refraction(np.ascontiguousarray(ids)))
 
     @staticmethod
     def _has_refractive_voxels(data, indices):
@@ -170,8 +227,12 @@ class SparseSmokeScene(_OrbitScene):
         if any(name in options for name in ("materials", "index_of_refraction", "interface_normals", "emission")):
             raise ValueError("VXB supplies material values and optical properties from the file")
         if caustics and options.get("directional_light") is not None and options.get("lighting", True):
-            has_refraction = (cls._has_refractive_voxels(data, indices) if _frame_capacity is None
-                              else indices is not None)
+            has_refraction = indices is not None
+            if _frame_capacity is None:
+                if data.blocks is not None:
+                    has_refraction = cls._has_refractive_voxels(data, indices)
+                elif data.active_refraction is not None:
+                    has_refraction = data.active_refraction
             if has_refraction:
                 from .caustics import DEFAULT_PHOTON_DENSITY
 
@@ -263,7 +324,7 @@ class SparseSmokeScene(_OrbitScene):
                 scene._load_frame(data)
             scene._canvas = canvas
             if scene._caustic_density is not None:
-                scene._bake_frame_caustics = (bool(scene._contains_refraction()) if canvas is not None
+                scene._bake_frame_caustics = (scene._canvas_refraction(data) if canvas is not None
                                               else cls._has_refractive_voxels(data, optics[1]))
             yield scene
 
@@ -366,7 +427,9 @@ class SparseSmokeScene(_OrbitScene):
         self._max_steps = default_max_steps if max_steps is None else int(max_steps)
         super().__init__(background)
         self._shared_rows = data.gpu_rows is not None
+        self._mapped_rows = data.material_rows is not None
         self._init_lookup(data)
+        self._has_gpu_schema = _gpu_schema is not None
         if _gpu_values is None:
             self._load_voxels(data.blocks, materials, density, gamma, storage)
         elif materials is not None:
@@ -375,9 +438,9 @@ class SparseSmokeScene(_OrbitScene):
             self._load_palette(materials, gamma)
         else:
             self._values = _gpu_values
-            self._value_channels = 4
+            self._value_channels = _gpu_values.n
             self._direct = True
-            self._gray_materials = False
+            self._gray_materials = _gpu_values.n == 1 and _gpu_schema is None
             self._gpu_schema, self._gpu_defaults, self._gpu_gamma = _gpu_schema, (1., 1., 1., density), gamma
         if self._shared_rows:
             self._gpu_row_capacity = _gpu_values.shape[0]
@@ -501,7 +564,7 @@ class SparseSmokeScene(_OrbitScene):
     def _init_lookup(self, data):
         self.entity_count = len(data.entities)
         self.sector_count = len(data.sectors)
-        self.brick_count = len(data.hierarchy.mixed_origins) if data.blocks is None else len(data.blocks)
+        self.brick_count = self._row_count(data)
         self._regular_brick_count = self.brick_count - len(data.uniform_bricks)
         self._has_uniform_bricks = bool(data.uniform_bricks)
         self._native_hierarchy = data.hierarchy is not None
@@ -528,6 +591,8 @@ class SparseSmokeScene(_OrbitScene):
             self._uniform_ranges = _upload_lookup_field(np.column_stack((levels, starts, ends)), 3)
             self._uniform_coords = _upload_lookup_field(uniform[:, 1:4], 3)
             self._uniform_rows = _upload_lookup_field(uniform[:, 4])
+        if self._mapped_rows:
+            self._set_volume_field("_material_rows", data.material_rows, capacity="bricks")
         if not hasattr(self, "_positions"):
             self._positions = _upload_lookup_field(np.array([entity.position for entity in data.entities], dtype=np.float32), 3)
             self._rotations = _upload_lookup_field(np.array([entity.rotation for entity in data.entities], dtype=np.float32), (3, 3))
@@ -648,7 +713,7 @@ class SparseSmokeScene(_OrbitScene):
         uniform = np.zeros(self._regular_brick_count, dtype=bool)
         if self._native_hierarchy:
             locations[:, :3] = data.hierarchy.mixed_origins
-            locations[:, 3] = 0
+            locations[:, 3] = 0 if data.hierarchy.mixed_entities is None else data.hierarchy.mixed_entities
         else:
             for entity_id, entity in enumerate(data.entities):
                 rows = slice(entity.first_sector, entity.end_sector)
@@ -657,11 +722,14 @@ class SparseSmokeScene(_OrbitScene):
                 local = np.column_stack((absolute_bricks & 15, (absolute_bricks >> 4) & 15, absolute_bricks >> 8))
                 locations[brick_ids, :3] = data.sectors[rows][sector_ids] * 128 + local * 8
                 locations[brick_ids, 3] = entity_id
-            regular = data.blocks[:self._regular_brick_count]
-            axes = tuple(range(1, regular.ndim))
-            for start in range(0, len(regular), 8192):
-                bricks = regular[start:start + 8192]
-                uniform[start:start + len(bricks)] = np.all(bricks == bricks[:, :1], axis=axes)
+            if data.uniform_mixed is not None:
+                uniform[:] = data.uniform_mixed[:len(uniform)]
+            else:
+                regular = data.blocks[:self._regular_brick_count]
+                for start in range(0, len(regular), 8192):
+                    bricks = regular[start:start + 8192]
+                    uniform[start:start + len(bricks)] = np.all(bricks == bricks[:, :1],
+                                                                axis=tuple(range(1, regular.ndim)))
             uniform &= locations[:, 3] >= 0
 
         # A nonnegative row addresses the per-voxel cache. A negative row
@@ -779,15 +847,18 @@ class SparseSmokeScene(_OrbitScene):
                     self._light_cache[row, voxel] += radiance
 
     @ti.kernel
-    def _contains_refraction(self) -> ti.i32:
+    def _contains_refraction(self, ids: ti.types.ndarray(dtype=ti.i32, ndim=1)) -> ti.i32:
         found = 0
-        for row, voxel in ti.ndrange(self._uniform_leaf_start[None], 512):
-            if self._ior[self._block_code(self._mixed_light_bricks[row], voxel)] != 1.:
+        for row, slot in ti.ndrange(ids.shape[0], 256):
+            pair = self._blocks[ids[row], slot]
+            if self._ior[ti.cast(pair & ti.u32(65535), ti.i32)] != 1. or self._ior[ti.cast(pair >> 16, ti.i32)] != 1.:
                 ti.atomic_or(found, 1)
         return found
 
     @ti.func
     def _block_code(self, brick, voxel):
+        if ti.static(self._mapped_rows):
+            brick = self._material_rows[brick]
         pair = self._blocks[brick, voxel >> 1]
         return int((pair >> ((voxel & 1) * 16)) & ti.u32(0xffff))
 
@@ -795,7 +866,9 @@ class SparseSmokeScene(_OrbitScene):
     def _sample_voxel(self, brick, voxel, with_color: ti.template()):
         sample = ti.Vector.zero(ti.f32, 4)
         if ti.static(self._direct):
-            if ti.static(self._shared_rows):
+            if ti.static(self._mapped_rows):
+                brick = self._material_rows[brick]
+            if ti.static(self._has_gpu_schema):
                 values = self._values[brick, voxel]
                 if (values != 0).any():
                     for c in ti.static(range(4)):

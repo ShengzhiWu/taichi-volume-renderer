@@ -642,7 +642,10 @@ def _paint(field: ti.template(), jobs: ti.types.ndarray(dtype=ti.i32, ndim=2),
            low: ti.types.vector(3, ti.i32), high: ti.types.vector(3, ti.i32),
            indexed: ti.template(), operation: ti.template(), soft: ti.template()):
     for j, slot in ti.ndrange(jobs.shape[0], field.shape[1]):
-        value = field[jobs[j, 0], slot]
+        previous = jobs[j, 0]
+        value = field[ti.max(previous, 0), slot]
+        if previous < 0:
+            value *= 0
         for lane in ti.static(range(2 if indexed else 1)):
             voxel = slot * (2 if ti.static(indexed) else 1) + lane
             coverage = 0.
@@ -709,6 +712,38 @@ class SparseCanvas:
         self._store = BrickStore.shared(len(self.fields) if mode == "direct" else 1, dtype, mode == "indexed")
         self._roots = {}
         self._changes = None
+        self._sizes = (32, 8)
+        self._layers = ()
+        self._transform = (np.zeros(3), np.eye(3))
+        self._import_layout = None
+        self._camera = None
+        self._pose = None
+
+    @classmethod
+    def from_file(cls, path, *, frame=0, grid_name=None, density=.22, thicken_ground=0):
+        """Load a file into editable GPU bricks. Coordinates are local to each layer."""
+        from ._sparse_import import load_canvas
+
+        return load_canvas(cls, path, frame, grid_name, density, thicken_ground)
+
+    @classmethod
+    def from_vxb_scene(cls, scene, *, density=.22, thicken_ground=0):
+        """Upload an in-memory VXB scene into editable GPU bricks."""
+        from ._sparse_import import import_vxb
+
+        return import_vxb(cls, scene, density, thicken_ground)
+
+    @classmethod
+    def iter_vxb_frames(cls, path, *, start=0, stop=None, density=.22, thicken_ground=0):
+        """Yield independently editable GPU frames from a VXB animation."""
+        from ._sparse_import import iter_vxb_canvases
+
+        return iter_vxb_canvases(cls, path, start, stop, density, thicken_ground)
+
+    @property
+    def layers(self):
+        """Editable entity-local canvases in scene order, including this first layer."""
+        return (self, *self._layers)
 
     @property
     def mode(self):
@@ -724,7 +759,7 @@ class SparseCanvas:
 
     @property
     def brick_sizes(self):
-        return (32, 8)
+        return self._sizes
 
     @property
     def _air(self):
@@ -732,15 +767,25 @@ class SparseCanvas:
             return 0
         return tuple(False if field.type == "bool" else 0 for field in self.fields)
 
+    @property
+    def _roots(self):
+        return self._root_data() if callable(self._root_data) else self._root_data
+
+    @_roots.setter
+    def _roots(self, roots):
+        self._root_data = roots
+
     def _require_active(self):
-        if self._roots is None:
+        if self._root_data is None:
             raise RuntimeError("This animation frame has already been committed")
 
     def _fork(self, roots=None):
         self._require_active()
         canvas = copy(self)
-        canvas._roots = self._roots if roots is None else roots
+        if roots is not None:
+            canvas._roots = roots
         canvas._changes = None
+        canvas._layers = tuple(layer._fork() for layer in self._layers)
         return canvas
 
     def _paint_value(self, material):
@@ -751,9 +796,26 @@ class SparseCanvas:
             return int(material)
         return normalize_material_row(material, self.fields)
 
-    @staticmethod
-    def _leaf_slot(x, y, z):
-        return (x // 4, y // 4, z // 4), x % 4 + 4 * (y % 4 + 4 * (z % 4))
+    def _leaf_slot(self, x, y, z):
+        sizes = self.brick_sizes
+        if sizes == (32, 8):
+            return (x // 4, y // 4, z // 4), x % 4 + 4 * (y % 4 + 4 * (z % 4))
+        xyz = (x, y, z)
+        root = tuple(axis // (sizes[0] // 8) for axis in xyz)
+        path = []
+        for parent, child in zip(sizes, sizes[1:]):
+            ratio = parent // child
+            a, b, c = (axis // (child // 8) % ratio for axis in xyz)
+            path.append(a + ratio * (b + ratio * c))
+        return root, path[0] if len(path) == 1 else tuple(path)
+
+    def _leaf(self, root, slot):
+        node = self._roots.get(root)
+        for child in slot if isinstance(slot, tuple) else (slot,):
+            if not isinstance(node, dict):
+                break
+            node = node.get(child)
+        return node
 
     def _pack(self, data):
         data = np.asarray(data, dtype=object)
@@ -796,9 +858,9 @@ class SparseCanvas:
             return ()
         rows = self._store.reserve(len(specs))
         indexed = self.mode == "indexed"
-        jobs = [(self._roots.get(root, {}).get(slot), row.row, *args)
+        jobs = [(self._leaf(root, slot), row.row, *args)
                 for (root, slot, args), row in zip(specs, rows)]
-        jobs = np.asarray([(old.row if old else 0, *rest) for old, *rest in jobs], dtype=np.int32)
+        jobs = np.asarray([(old.row if old else -1, *rest) for old, *rest in jobs], dtype=np.int32)
         empty = np.zeros(1, np.int32)
         _paint(self._store.field, jobs, self._pack(material), data if data is not None else empty,
                links if links is not None else empty, low, high, indexed, operation, soft)
@@ -825,6 +887,39 @@ class SparseCanvas:
         for root, children in changed.items():
             if not children:
                 del result[root]
+        return result
+
+    def _apply(self, roots, updates):
+        if len(self.brick_sizes) == 2 and (self._import_layout is None or
+                                          all(isinstance(node, dict) for node in roots.values())):
+            return self._update(roots, updates)
+
+        def replace(node, path, row, level):
+            if not path:
+                return row
+            if isinstance(node, dict):
+                children = node.copy()
+            elif node is None:
+                children = {}
+            else:
+                ratio = self.brick_sizes[level] // self.brick_sizes[level + 1]
+                children = dict.fromkeys(range(ratio**3), node)
+            key = path[0]
+            replacement = replace(children.get(key), path[1:], row, level + 1)
+            if replacement is None:
+                children.pop(key, None)
+            else:
+                children[key] = replacement
+            return children or None
+
+        result = roots.copy()
+        for root, slot, row in updates:
+            path = slot if isinstance(slot, tuple) else (slot,)
+            node = replace(result.get(root), path, row, 0)
+            if node is None:
+                result.pop(root, None)
+            else:
+                result[root] = node
         return result
 
     def fill_box(self, start, size, *, material):
@@ -893,7 +988,7 @@ class SparseCanvas:
 
     def _replace(self, specs, rows):
         updates = [(root, slot, row) for (root, slot, _), row in zip(specs, rows)]
-        self._roots = self._update(self._roots, updates)
+        self._roots = self._apply(self._roots, updates)
         if self._changes is not None:
             self._changes.update(((root, slot), row) for root, slot, row in updates)
 
@@ -908,7 +1003,9 @@ class SparseCanvas:
         self._require_active()
         roots = gaussian_blur(self._roots, self.brick_sizes, fields=self.fields,
                               mode=self.mode, sigma=sigma, truncate=truncate, store=self._store)
-        return self._fork(roots)
+        result = self._fork(roots)
+        result._layers = tuple(layer.gaussian_blur(sigma, truncate=truncate) for layer in self._layers)
+        return result
 
     def to_vxb_scene(self, *, camera=None, mode=None, max_materials=None):
         """Capture a read-only snapshot, optionally converting its storage mode."""

@@ -21,7 +21,8 @@ def _slot(cell, ratio):
 
 
 def _dense(brick):
-    return isinstance(brick, Brick) or isinstance(brick, tuple) and isinstance(brick[0], tuple)
+    return (brick.uniform is None if isinstance(brick, Brick)
+            else isinstance(brick, tuple) and isinstance(brick[0], tuple))
 
 
 @ti.kernel
@@ -116,6 +117,9 @@ def gaussian_blur(bricks, brick_sizes, *, fields, mode, sigma, truncate=3., stor
     source_rows, origins = [], []
     decoded = {}
 
+    def material(brick):
+        return brick.uniform if isinstance(brick, Brick) else air if brick is None else brick
+
     def samples(brick):
         if isinstance(brick, Brick):
             return brick
@@ -150,7 +154,7 @@ def gaussian_blur(bricks, brick_sizes, *, fields, mode, sigma, truncate=3., stor
             high = tuple(min(a - b, side) for a, b in zip(upper, origin))
             return dense_matches(key, low, high, value)
         if not isinstance(brick, dict):
-            return brick == value
+            return material(brick) == value
         size, child_size = sizes[level:level + 2]
         low = tuple(max(a, b) for a, b in zip(origin, lower))
         high = tuple(min(a + size, b) for a, b in zip(origin, upper))
@@ -181,7 +185,7 @@ def gaussian_blur(bricks, brick_sizes, *, fields, mode, sigma, truncate=3., stor
         size = sizes[level]
         branch = isinstance(brick, dict)
         if not branch and not _dense(brick):
-            value = air if brick is None else brick
+            value = material(brick)
             low = tuple(a - radius for a in origin)
             high = tuple(a + size + radius for a in origin)
             lx, ly, lz = low
@@ -204,7 +208,7 @@ def gaussian_blur(bricks, brick_sizes, *, fields, mode, sigma, truncate=3., stor
         if level == len(sizes) - 1:
             row = len(origins)
             origins.append(origin)
-            source_rows.append(samples(brick) if _dense(brick) else air if brick is None else brick)
+            source_rows.append(samples(brick) if _dense(brick) else material(brick))
             return row
         child_size = sizes[level + 1]
         ratio = size // child_size
@@ -245,7 +249,7 @@ def gaussian_blur(bricks, brick_sizes, *, fields, mode, sigma, truncate=3., stor
             node = node.get(_slot(cell, parent_size // size))
         if isinstance(node, int):
             return node
-        return constant_ids.setdefault(air if node is None else node, ~len(constant_ids))
+        return constant_ids.setdefault(material(node), ~len(constant_ids))
 
     halo = (radius + side - 1) // side
     links = np.empty((3, len(origins), 2 * halo + 1), dtype=np.int32)

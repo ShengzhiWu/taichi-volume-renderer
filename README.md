@@ -139,6 +139,16 @@ window.show()
 
 The VXB renderer follows the brick hierarchy declared in the file. Uniform bricks retain their original size. Mixed bricks cache outgoing radiance per voxel. Uniform bricks share one cached value, with direct lighting sampled at the center and caustic energy averaged over the brick. Straight rays and gradient refraction preserve the sample positions during a jump. In interface mode, camera rays can cross an empty cell or a uniform leaf in a single span, up to its boundary. In mixed bricks they sample at a fixed step.
 
+##### Sparse brick topology
+
+The sparse canvas stores its topology as an editable tree of brick references. Edits can insert or remove children locally, and animation snapshots can share unchanged branches and voxel rows.
+
+The renderer uses compact GPU lookup tables. In its hierarchical layout, each node's children occupy a contiguous range, so a ray can directly index a full group or binary-search a partially occupied one. Maintaining those ranges during frequent insertions and deletions could require moving nodes and updating references. The renderer therefore builds a lookup table from the canvas topology when preparing a scene or frame. Both representations reference the same GPU voxel rows when rendering a canvas, including an editable canvas loaded from a file.
+
+Changes to the brick topology or its GPU row references require updating the renderer's lookup tables. `iter_canvas_frames()` builds and uploads the tables for each snapshot, including snapshots with identical layouts. Rendering a static scene repeatedly reuses its tables. A field registered through `from_gpu_bricks()` also reuses its tables as voxel values change in place at fixed brick coordinates.
+
+##### Voxel value storage
+
 | Sparse storage mode | Behavior |
 | --- | --- |
 | `auto` (default) | Follows the VXB file's storage mode, uses `indexed` for CXW block codes, and uses `direct` for VDB densities. |
@@ -229,6 +239,8 @@ smoke.draw_segments([(1, 1, 1, 12, 9, 5, 2)], material=(0.3,), antialias=True)
 ```
 
 Use `SparseSmokeScene.from_canvas(smoke)` or `SparseSmokeScene.iter_canvas_frames(animation)` to render using the existing Taichi voxel rows. Use `canvas.to_vxb_scene()` to export voxel values to the host.
+
+`SparseCanvas.from_file(path)` opens VXB, CXW, or VDB as editable GPU bricks. Pass `frame=` to select a VXB animation frame, or use `SparseCanvas.iter_vxb_frames(path)` to obtain editable frames in order. A renderer opened with default file storage exposes an editable snapshot through `scene.canvas`. Use `SparseSmokeScene.from_canvas(canvas)` to render after editing. Imported positions are entity-local voxel coordinates. For a scene with multiple transformed entities, edit each canvas through `canvas.layers`.
 
 After initializing Taichi, use `blurred = smoke.gaussian_blur(1.5)` to return a new direct-value canvas. The standard deviation is in voxels. The normalized kernel is separable and defaults to a per-axis radius of `ceil(3 * sigma)`. The operation keeps the input tree's levels and locally expands around material boundaries. It takes only floating-point value fields. When RGB and density are present, it blurs the density and density-weighted color together.
 

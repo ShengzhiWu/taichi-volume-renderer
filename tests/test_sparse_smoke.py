@@ -9,7 +9,7 @@ import numpy as np
 import taichi as ti
 
 from taichi_volume_renderer import DisplayWindow
-from taichi_volume_renderer.animation import ComputedAnimation
+from taichi_volume_renderer.animation import ComputedAnimation, VxbStreamAnimation
 from taichi_volume_renderer.canvas import SparseCanvas
 from taichi_volume_renderer.caustics import _find_refraction, _spectral_rgb, _trace
 from taichi_volume_renderer._ground import _thicken_ground
@@ -22,6 +22,71 @@ from taichi_volume_renderer.vxb_scene import build_vxb_frame, load_vxb_volume
 
 
 class SparseSmokeTest(unittest.TestCase):
+    def test_file_canvas_retains_custom_channels_and_uniform_levels(self):
+        ti.init(arch=ti.cpu)
+        self.addCleanup(ti.reset)
+        fields = (MaterialField("tag", "i32"), MaterialField("density", "f32"),
+                  MaterialField("marked", "bool"))
+        material = (-17, .25, True)
+        model = VxbScene(fields, None, (64, 16, 8), {(0, 0, 0): material})
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "world.vxb"
+            save_vxb(path, model)
+            renderer = SparseSmokeScene.from_file(path, lighting=False)
+        canvas = renderer.canvas
+        self.assertIs(canvas._store.field, renderer._values)
+        self.assertEqual(canvas.to_vxb_scene().bricks, model.bricks)
+        canvas.fill_box((0, 0, 0), (1, 1, 1), material=(42, .5, False))
+        edited = canvas.to_vxb_scene()
+        self.assertEqual(edited.bricks[(0, 0, 0)][0][0][:2], ((42, .5, False), material))
+        self.assertEqual(edited.bricks[(0, 0, 0)][1], material)
+        self.assertEqual(renderer.canvas.to_vxb_scene().bricks, model.bricks)
+        pixels = ti.Vector.field(3, ti.f32, shape=(32, 24))
+        SparseSmokeScene.from_canvas(canvas, lighting=False).render(pixels)
+        actual = pixels.to_numpy()
+        reference, *_ = build_vxb_frame(edited, .22)
+        SparseSmokeScene(reference, lighting=False).render(pixels)
+        np.testing.assert_array_equal(actual, pixels.to_numpy())
+
+    def test_loaded_animation_frames_share_editable_store(self):
+        ti.init(arch=ti.cpu)
+        self.addCleanup(ti.reset)
+        fields = (MaterialField("density", "f32"),)
+        model = VxbScene(fields, ((0.,), (.25,)), (32, 8), {(0, 0, 0): 1})
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "world.vxb"
+            save_vxb(path, model, frames=({(1, 0, 0): 1},))
+            first, second = SparseCanvas.iter_vxb_frames(path)
+        self.assertIs(first._store, second._store)
+        self.assertEqual(first.to_vxb_scene().bricks, model.bricks)
+        self.assertEqual(second.to_vxb_scene().bricks, {(1, 0, 0): 1})
+        scenes = SparseSmokeScene.iter_canvas_frames((first, second), lighting=False)
+        self.assertIs(next(scenes)._blocks, first._store.field)
+        self.assertIs(next(scenes)._blocks, second._store.field)
+
+    def test_loaded_direct_uniform_brick_blurs_in_the_same_store(self):
+        ti.init(arch=ti.cpu)
+        self.addCleanup(ti.reset)
+        fields = (MaterialField("density", "f32"),)
+        model = VxbScene(fields, None, (32, 8), {(0, 0, 0): (.25,)})
+        canvas = SparseCanvas.from_vxb_scene(model)
+        blurred = canvas.gaussian_blur(1.)
+        self.assertIs(blurred._store, canvas._store)
+        self.assertEqual(canvas.to_vxb_scene().bricks, model.bricks)
+        output = blurred.to_vxb_scene()
+        self.assertAlmostEqual(output.bricks[(0, 0, 0)][0][0][0], .25 * .69952514**3)
+        self.assertGreater(output.bricks[(-1, 0, 0)][3][7][0], 0.)
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "edited.vxb"
+            with VxbStreamAnimation(canvas, path) as animation:
+                frame = animation.new_frame()
+                frame.fill_box((0, 0, 0), (1, 1, 1), material=(.5,))
+                expected = frame.to_vxb_scene().bricks
+            initial, edited = animation
+            self.assertEqual(initial.to_vxb_scene().bricks, model.bricks)
+            self.assertEqual(edited.to_vxb_scene().bricks, expected)
+
     def test_canvas_frames_borrow_gpu_values(self):
         ti.init(arch=ti.cpu)
         self.addCleanup(ti.reset)
