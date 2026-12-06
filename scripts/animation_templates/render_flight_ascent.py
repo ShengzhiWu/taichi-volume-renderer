@@ -15,7 +15,7 @@ from PIL import Image
 import taichi as ti
 
 from taichi_volume_renderer.math import rotation_matrix_to_quaternion
-from taichi_volume_renderer.sparse_smoke import SparseSmokeScene
+from taichi_volume_renderer.sparse_scene import SparseScene
 from taichi_volume_renderer.vxb_scene import load_vxb_volume
 
 
@@ -97,7 +97,7 @@ def main():
     if start_z is None:
         ground = center_ground(data, palette, *np.floor(center[:2]).astype(int))
         start_z = ground + args.ground_clearance
-    scene = SparseSmokeScene(
+    scene = SparseScene(
         data, materials=palette, index_of_refraction=ior, interface_normals=normals, emission=emission,
         directional_light=(args.light_direction, args.light_rgb),
         ambient_light=args.ambient_rgb,

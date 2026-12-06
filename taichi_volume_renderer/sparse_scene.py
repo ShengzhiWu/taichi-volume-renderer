@@ -48,7 +48,7 @@ def _upload_lookup_field(values, components=None, builder=None):
 
 
 @ti.data_oriented
-class SparseSmokeScene(_OrbitScene):
+class SparseScene(_OrbitScene):
     """Sparse volume renderer. Initialize Taichi before construction."""
 
     @classmethod

@@ -514,18 +514,18 @@ class DisplayWindow():
     def from_cxw(cls, path, resolution=(1280, 720), init_taichi=True,
                  taichi_arch=ti.gpu, *, gamma=1.0, **scene_options):
         """Create a CXW smoke window with an optional RGB power-law exponent."""
-        from .sparse_smoke import SparseSmokeScene
+        from .sparse_scene import SparseScene
 
-        return cls._from_sparse(SparseSmokeScene.from_cxw, path, resolution, init_taichi,
+        return cls._from_sparse(SparseScene.from_cxw, path, resolution, init_taichi,
                                 taichi_arch, gamma=gamma, **scene_options)
 
     @classmethod
     def from_file(cls, path, resolution=(1280, 720), init_taichi=True,
                   taichi_arch=ti.gpu, **scene_options):
         """Create a sparse smoke window for a CXW or VDB file."""
-        from .sparse_smoke import SparseSmokeScene
+        from .sparse_scene import SparseScene
 
-        return cls._from_sparse(SparseSmokeScene.from_file, path, resolution, init_taichi,
+        return cls._from_sparse(SparseScene.from_file, path, resolution, init_taichi,
                                 taichi_arch, **scene_options)
 
     @classmethod

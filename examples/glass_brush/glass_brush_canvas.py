@@ -275,26 +275,26 @@ def generate(path, study, *, angles=None, view=DEFAULT_VIEW):
 
 
 def render(model, frames, first, last, *, names=None, view=DEFAULT_VIEW, **options):
-    from taichi_volume_renderer.sparse_smoke import SparseSmokeScene
+    from taichi_volume_renderer.sparse_scene import SparseScene
 
     _initialize_renderer()
     with open_vxb_animation(model) as animation:
         count = animation.frame_count
     last = checked_last_frame(first, last, count)
-    scenes = SparseSmokeScene.iter_vxb_frames(
+    scenes = SparseScene.iter_vxb_frames(
         model, start=first - 1, stop=last, **(DEFAULT_SCENE_OPTIONS | options),
     )
     render_scenes(scenes, frames, first, last, names=names, view=view)
 
 
 def render_cube_in_memory(frames, first, last, *, view=DEFAULT_VIEW, **options):
-    from taichi_volume_renderer.sparse_smoke import SparseSmokeScene
+    from taichi_volume_renderer.sparse_scene import SparseScene
 
     _initialize_renderer()
     last = checked_last_frame(first, last, FRAME_COUNT)
     camera = CameraPose(view["position"], view["rotation"])
     snapshots = islice(cube_animation(), first - 1, last)
-    scenes = SparseSmokeScene.iter_canvas_frames(snapshots, saved_camera=camera, **(DEFAULT_SCENE_OPTIONS | options))
+    scenes = SparseScene.iter_canvas_frames(snapshots, saved_camera=camera, **(DEFAULT_SCENE_OPTIONS | options))
     render_scenes(scenes, frames, first, last, view=view)
 
 

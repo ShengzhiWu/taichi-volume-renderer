@@ -7,6 +7,7 @@
 - Interpret a question about a scene's resolution as asking for the model's resolution. Answer only with the model's resolution.
 - When the user asks to open an interactive window to inspect a model, use this project's interactive renderer window.
 - When the user asks to add a feature, parameter, keyboard shortcut, or anything else, first check the repository for an identical or similar implementation. If one exists, tell the user where to find it, how to use it, and how it differs from the request. Avoid adding duplicates.
+- By default, do not add or retain compatibility paths for old data or old usage. If you believe a compatibility path is necessary, explain why and obtain the user's explicit approval before adding or retaining it.
 - Skip smoke tests by default.
 - When optimizing performance, benchmark the smallest complete workflow that contains every stage being optimized. Keep the workload, input, and output requirements fixed across comparisons, and exclude unrelated work from the benchmark.
 - Use placeholder paths in all command examples in the repository. Omit actual filenames of local test scenes.

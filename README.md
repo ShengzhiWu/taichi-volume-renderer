@@ -161,20 +161,20 @@ Use `--storage direct` to force float storage or `--storage indexed` to force ma
 
 Other importers can pass float densities shaped `(brick_count, 512)` or float RGB-density values shaped `(brick_count, 512, 4)` as `SparseVolumeData.blocks`.
 
-In Python, construct a window around an existing renderer with `DisplayWindow.from_scene(scene)`. The scene and window share the current Taichi runtime. For an in-memory `VxbScene`, use `SparseSmokeScene.from_vxb_scene(model, camera="saved")` to construct the renderer before attaching the window.
+In Python, construct a window around an existing renderer with `DisplayWindow.from_scene(scene)`. The scene and window share the current Taichi runtime. For an in-memory `VxbScene`, use `SparseScene.from_vxb_scene(model, camera="saved")` to construct the renderer before attaching the window.
 
 #### Render GPU-resident sparse bricks
 
-`SparseSmokeScene.from_gpu_bricks(coordinates, values)` renders directly from a Taichi field shared with your drawing or simulation kernels. Register the XYZ brick coordinates once in units of 8³ bricks. Each coordinate maps to the same row in a zero-based `ti.Vector.field(4, ti.f32, shape=(brick_count, 512))`. The channels are linear RGB and density, and the local slot is `x + 8*y + 64*z`. Reserve the brick coordinates you may write during the animation. A zero density leaves a voxel empty, so a registered brick can start empty or be cleared later.
+`SparseScene.from_gpu_bricks(coordinates, values)` renders directly from a Taichi field shared with your drawing or simulation kernels. Register the XYZ brick coordinates once in units of 8³ bricks. Each coordinate maps to the same row in a zero-based `ti.Vector.field(4, ti.f32, shape=(brick_count, 512))`. The channels are linear RGB and density, and the local slot is `x + 8*y + 64*z`. Reserve the brick coordinates you may write during the animation. A zero density leaves a voxel empty, so a registered brick can start empty or be cleared later.
 
 ```python
 import taichi as ti
-from taichi_volume_renderer.sparse_smoke import SparseSmokeScene
+from taichi_volume_renderer.sparse_scene import SparseScene
 
 ti.init(arch=ti.cuda)
 values = ti.Vector.field(4, ti.f32, shape=(2, 512))
 pixels = ti.Vector.field(3, ti.f32, shape=(640, 480))
-scene = SparseSmokeScene.from_gpu_bricks(
+scene = SparseScene.from_gpu_bricks(
     [(0, 0, 0), (1, 0, 0)], values,
     directional_light=((0, 0, 1), (1, 1, 1)),
 )
@@ -238,9 +238,9 @@ smoke.paint_values((0, 0, 0), [[[(0.1,), (0.3,)]]])  # Replace two neighboring v
 smoke.draw_segments([(1, 1, 1, 12, 9, 5, 2)], material=(0.3,), antialias=True)
 ```
 
-Use `SparseSmokeScene.from_canvas(smoke)` or `SparseSmokeScene.iter_canvas_frames(animation)` to render using the existing Taichi voxel rows. Use `canvas.to_vxb_scene()` to export voxel values to the host.
+Use `SparseScene.from_canvas(smoke)` or `SparseScene.iter_canvas_frames(animation)` to render using the existing Taichi voxel rows. Use `canvas.to_vxb_scene()` to export voxel values to the host.
 
-`SparseCanvas.from_file(path)` opens VXB, CXW, or VDB as editable GPU bricks. Pass `frame=` to select a VXB animation frame, or use `SparseCanvas.iter_vxb_frames(path)` to obtain editable frames in order. Use `SparseSmokeScene.from_canvas(canvas)` to render after editing. Imported positions are entity-local voxel coordinates. For a scene with multiple transformed entities, edit each canvas through `canvas.layers`. To render a file directly, use `SparseSmokeScene.from_file(path)` or `DisplayWindow.from_file(path)`.
+`SparseCanvas.from_file(path)` opens VXB, CXW, or VDB as editable GPU bricks. Pass `frame=` to select a VXB animation frame, or use `SparseCanvas.iter_vxb_frames(path)` to obtain editable frames in order. Use `SparseScene.from_canvas(canvas)` to render after editing. Imported positions are entity-local voxel coordinates. For a scene with multiple transformed entities, edit each canvas through `canvas.layers`. To render a file directly, use `SparseScene.from_file(path)` or `DisplayWindow.from_file(path)`.
 
 After initializing Taichi, use `blurred = smoke.gaussian_blur(1.5)` to return a new direct-value canvas. The standard deviation is in voxels. The normalized kernel is separable and defaults to a per-axis radius of `ceil(3 * sigma)`. The operation keeps the input tree's levels and locally expands around material boundaries. It takes only floating-point value fields. When RGB and density are present, it blurs the density and density-weighted color together.
 
@@ -298,7 +298,7 @@ Caustics are enabled by default for VXB scenes with directional lighting and a m
 
 The renderer multiplies deposited light by the receiving material's RGB reflectance and adds it to the outgoing radiance cache.
 
-The Python equivalents are `caustics`, `caustic_photon_density`, `caustic_multiplier`, `caustic_dispersion`, `caustic_spectral_samples`, and `refractive_shadow_passthrough`. Pass them to `DisplayWindow.from_file()` or `SparseSmokeScene.from_file()`.
+The Python equivalents are `caustics`, `caustic_photon_density`, `caustic_multiplier`, `caustic_dispersion`, `caustic_spectral_samples`, and `refractive_shadow_passthrough`. Pass them to `DisplayWindow.from_file()` or `SparseScene.from_file()`.
 
 ### Off-Screen Rendering
 

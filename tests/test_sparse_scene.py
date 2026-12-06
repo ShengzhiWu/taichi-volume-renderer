@@ -15,13 +15,13 @@ from taichi_volume_renderer.caustics import _find_refraction, _spectral_rgb, _tr
 from taichi_volume_renderer._ground import _thicken_ground
 from taichi_volume_renderer.materials import MaterialField, MaterialTable
 from taichi_volume_renderer.sparse_data import Entity, SparseVolumeData, index_brick_values
-from taichi_volume_renderer.sparse_smoke import SparseSmokeScene
+from taichi_volume_renderer.sparse_scene import SparseScene
 from taichi_volume_renderer.vdb import _density_bricks
 from taichi_volume_renderer.vxb import CameraPose, VxbScene, save_vxb
 from taichi_volume_renderer.vxb_scene import build_vxb_frame, load_vxb_volume
 
 
-class SparseSmokeTest(unittest.TestCase):
+class SparseSceneTest(unittest.TestCase):
     def test_file_canvas_retains_custom_channels_and_uniform_levels(self):
         ti.init(arch=ti.cpu)
         self.addCleanup(ti.reset)
@@ -33,7 +33,7 @@ class SparseSmokeTest(unittest.TestCase):
             path = Path(folder) / "world.vxb"
             save_vxb(path, model)
             with patch.object(SparseCanvas, "from_file", side_effect=AssertionError("Unexpected canvas import")):
-                renderer = SparseSmokeScene.from_file(path, lighting=False)
+                renderer = SparseScene.from_file(path, lighting=False)
             canvas = SparseCanvas.from_file(path)
         with self.assertRaisesRegex(ValueError, "without an editable canvas"):
             _ = renderer.canvas
@@ -43,12 +43,12 @@ class SparseSmokeTest(unittest.TestCase):
         self.assertEqual(edited.bricks[(0, 0, 0)][0][0][:2], ((42, .5, False), material))
         self.assertEqual(edited.bricks[(0, 0, 0)][1], material)
         pixels = ti.Vector.field(3, ti.f32, shape=(32, 24))
-        edited_renderer = SparseSmokeScene.from_canvas(canvas, lighting=False)
+        edited_renderer = SparseScene.from_canvas(canvas, lighting=False)
         self.assertIs(edited_renderer._values, canvas._store.field)
         edited_renderer.render(pixels)
         actual = pixels.to_numpy()
         reference, *_ = build_vxb_frame(edited, .22)
-        SparseSmokeScene(reference, lighting=False).render(pixels)
+        SparseScene(reference, lighting=False).render(pixels)
         np.testing.assert_array_equal(actual, pixels.to_numpy())
 
     def test_loaded_animation_frames_share_editable_store(self):
@@ -63,7 +63,7 @@ class SparseSmokeTest(unittest.TestCase):
         self.assertIs(first._store, second._store)
         self.assertEqual(first.to_vxb_scene().bricks, model.bricks)
         self.assertEqual(second.to_vxb_scene().bricks, {(1, 0, 0): 1})
-        scenes = SparseSmokeScene.iter_canvas_frames((first, second), lighting=False)
+        scenes = SparseScene.iter_canvas_frames((first, second), lighting=False)
         self.assertIs(next(scenes)._blocks, first._store.field)
         self.assertIs(next(scenes)._blocks, second._store.field)
 
@@ -103,13 +103,13 @@ class SparseSmokeTest(unittest.TestCase):
             animation = ComputedAnimation(canvas)
             animation.new_frame().draw_segments([(0, 0, 0, 20, 3, 3, 1.5)], material=material)
             frames = tuple(animation)
-            scenes = SparseSmokeScene.iter_canvas_frames(frames, lighting=False)
+            scenes = SparseScene.iter_canvas_frames(frames, lighting=False)
             for frame, scene in zip(frames, scenes):
                 self.assertIs(getattr(scene, field), canvas._store.field)
                 scene.set_view("overview")
                 scene.render(pixels)
                 actual = pixels.to_numpy()
-                SparseSmokeScene.from_vxb_scene(frame.to_vxb_scene(), lighting=False).render(pixels)
+                SparseScene.from_vxb_scene(frame.to_vxb_scene(), lighting=False).render(pixels)
                 np.testing.assert_allclose(actual, pixels.to_numpy(), atol=1e-6)
 
     def test_interface_volume_spans_depend_on_path_length_not_empty_bricks(self):
@@ -135,7 +135,7 @@ class SparseSmokeTest(unittest.TestCase):
             path = Path(folder) / "slab.vxb"
             save_vxb(path, world, frames=({**floor, (1, 0, 1): 2},))
             lighting = dict(caustics=False, directional_light=((0., 0., 1.), (0., 0., 0.)), ambient_light=(1., 1., 1.))
-            for scene in SparseSmokeScene.iter_vxb_frames(path, **lighting):
+            for scene in SparseScene.iter_vxb_frames(path, **lighting):
                 scene._target[None] = (0., 0., 0.)
                 scene.update_light()
                 sample(scene)
@@ -162,7 +162,7 @@ class SparseSmokeTest(unittest.TestCase):
             path = Path(folder) / "receiver.vxb"
             save_vxb(path, world, frames=(mixed_glass,))
             results = []
-            for scene in SparseSmokeScene.iter_vxb_frames(path, lighting=False, step_length=.5):
+            for scene in SparseScene.iter_vxb_frames(path, lighting=False, step_length=.5):
                 scene._target[None] = (0., 0., 0.)
                 sample(scene)
                 results.append(output.to_numpy())
@@ -179,7 +179,7 @@ class SparseSmokeTest(unittest.TestCase):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "slab.vxb"
             save_vxb(path, world)
-            scene = SparseSmokeScene.from_file(
+            scene = SparseScene.from_file(
                 path, directional_light=((0., 0., 1.), (1., 1., 1.)),
                 interface_normal_neighborhood="11*11*8",
             )
@@ -218,7 +218,7 @@ class SparseSmokeTest(unittest.TestCase):
             save_vxb(path, world)
             for mode in ("5*5*4", "11*11*8"):
                 with self.subTest(mode=mode):
-                    scene = SparseSmokeScene.from_file(path, lighting=False, interface_normal_neighborhood=mode)
+                    scene = SparseScene.from_file(path, lighting=False, interface_normal_neighborhood=mode)
                     sample(scene)
                     np.testing.assert_allclose(normals.to_numpy(), np.tile((1., 0., 0.), (3, 1)), atol=1e-6)
 
@@ -242,11 +242,11 @@ class SparseSmokeTest(unittest.TestCase):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "animation.vxb"
             save_vxb(path, world, frames=(expanded, uniform))
-            expected = [render(SparseSmokeScene.from_file(path, frame=frame, **options)) for frame in range(2)]
+            expected = [render(SparseScene.from_file(path, frame=frame, **options)) for frame in range(2)]
             self.assertFalse(np.allclose(expected[0], expected[1]))
             sources = (
-                ("file", SparseSmokeScene.iter_vxb_frames(path, **options)),
-                ("memory", SparseSmokeScene.iter_scene_frames(
+                ("file", SparseScene.iter_vxb_frames(path, **options)),
+                ("memory", SparseScene.iter_scene_frames(
                     iter((world, replace(world, bricks=expanded), world)), **options)),
             )
             for source, scenes in sources:
@@ -260,7 +260,7 @@ class SparseSmokeTest(unittest.TestCase):
 
         changed_palette = replace(world, materials=((0.,), (.3,)))
         with self.assertRaisesRegex(ValueError, "share a schema, palette"):
-            next(SparseSmokeScene.iter_scene_frames((world, changed_palette)))
+            next(SparseScene.iter_scene_frames((world, changed_palette)))
 
     def test_direct_vxb_frame_reuse_preserves_render_when_bricks_change(self):
         ti.init(arch=ti.cpu)
@@ -285,11 +285,11 @@ class SparseSmokeTest(unittest.TestCase):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "animation.vxb"
             save_vxb(path, world, frames=(expanded, reduced))
-            expected = [render(SparseSmokeScene.from_file(path, frame=frame, **options)) for frame in range(3)]
+            expected = [render(SparseScene.from_file(path, frame=frame, **options)) for frame in range(3)]
             self.assertFalse(np.allclose(expected[0], expected[1]))
             self.assertFalse(np.allclose(expected[1], expected[2]))
             with patch("taichi_volume_renderer.vxb_scene.build_vxb_frame", wraps=build_vxb_frame) as build:
-                scenes = SparseSmokeScene.iter_vxb_frames(path, **options)
+                scenes = SparseScene.iter_vxb_frames(path, **options)
                 scene = next(scenes)
                 self.assertEqual(build.call_count, 1)
                 np.testing.assert_allclose(render(scene), expected[0], rtol=1e-5, atol=1e-6)
@@ -309,7 +309,7 @@ class SparseSmokeTest(unittest.TestCase):
         options = dict(camera="saved", caustics=False, lighting=False)
         resolution = (12, 8)
 
-        scene = SparseSmokeScene.from_vxb_scene(model, **options)
+        scene = SparseScene.from_vxb_scene(model, **options)
         window = DisplayWindow.from_scene(scene, resolution)
         self.assertIs(window.scene, scene)
         np.testing.assert_allclose(scene.get_camera_pose()["position"], camera.position, atol=1e-5)
@@ -331,7 +331,7 @@ class SparseSmokeTest(unittest.TestCase):
         values = ti.Vector.field(4, ti.f32, shape=(len(coordinates), 512))
         pixels = ti.Vector.field(3, ti.f32, shape=(32, 24))
         options = dict(directional_light=((.5, 0., 1.), (1., 1., 1.)), ambient_light=(.1, .1, .1))
-        scene = SparseSmokeScene.from_gpu_bricks(coordinates, values, **options)
+        scene = SparseScene.from_gpu_bricks(coordinates, values, **options)
         self.assertIs(scene._values, values)
 
         @ti.kernel
@@ -370,15 +370,15 @@ class SparseSmokeTest(unittest.TestCase):
             data, *_ = build_vxb_frame(frame, .22)
             image = render(scene)
             self.assertFalse(np.allclose(image, previous))
-            np.testing.assert_allclose(render(SparseSmokeScene(data, **options)), image, rtol=1e-5, atol=1e-6)
+            np.testing.assert_allclose(render(SparseScene(data, **options)), image, rtol=1e-5, atol=1e-6)
             previous = image
 
         paint(-1, -1)
         np.testing.assert_allclose(render(scene), background, atol=1e-6)
         with self.assertRaisesRegex(ValueError, "unique"):
-            SparseSmokeScene.from_gpu_bricks([coordinates[0]] * len(coordinates), values)
+            SparseScene.from_gpu_bricks([coordinates[0]] * len(coordinates), values)
         with self.assertRaisesRegex(ValueError, "one field row"):
-            SparseSmokeScene.from_gpu_bricks(coordinates[:1], values)
+            SparseScene.from_gpu_bricks(coordinates[:1], values)
 
     def test_caustic_spectrum_has_neutral_mean_rgb(self):
         rgb = _spectral_rgb(np.array([370., 570., 575., 580., 650., 730.]))
@@ -399,7 +399,7 @@ class SparseSmokeTest(unittest.TestCase):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "world.vxb"
             save_vxb(path, world)
-            scene = SparseSmokeScene.from_file(path, light_step_length=2.)
+            scene = SparseScene.from_file(path, light_step_length=2.)
         output = ti.field(dtype=ti.f32, shape=(2, 2))
 
         @ti.kernel
@@ -428,7 +428,7 @@ class SparseSmokeTest(unittest.TestCase):
         self.assertEqual(data.hierarchy.nodes.shape, (6, 3))
         self.assertEqual(len(data.blocks), 4)
         self.assertEqual([brick[0] for brick in data.uniform_bricks], [7, 5, 3])
-        scene = SparseSmokeScene(data, materials=materials,
+        scene = SparseScene(data, materials=materials,
                                  directional_light=((1., 0., 0.), (1., .5, .25)), light_step_length=1.)
         scene.update_light()
 
@@ -466,7 +466,7 @@ class SparseSmokeTest(unittest.TestCase):
         emission[1] = (.1, .2, .3)
         intensity = (2., 3., 4.)
         sun = ((0, 0, 1), intensity)
-        scene = SparseSmokeScene(
+        scene = SparseScene(
             data, materials=materials, emission=emission, directional_light=sun,
             index_of_refraction=np.ones(65536), caustic_photon_density=6,
         )
@@ -494,7 +494,7 @@ class SparseSmokeTest(unittest.TestCase):
         with TemporaryDirectory() as folder:
             path = Path(folder) / "world.vxb"
             save_vxb(path, world)
-            scene = SparseSmokeScene.from_file(path, lighting=False)
+            scene = SparseScene.from_file(path, lighting=False)
         output = ti.Vector.field(3, dtype=ti.f32, shape=4)
 
         @ti.kernel
@@ -547,7 +547,7 @@ class SparseSmokeTest(unittest.TestCase):
             ({"max_steps": 10000}, [red, 0, remaining**2]),
         ):
             with self.subTest(options=options):
-                scene = SparseSmokeScene(data, density=0.25, step_length=0.5,
+                scene = SparseScene(data, density=0.25, step_length=0.5,
                                          lighting=False, background=(0, 0, 1), **options)
                 scene._target[None] = [-1.5, 0.5, 0.5]
                 output = ti.Vector.field(3, dtype=ti.f32, shape=2)
@@ -576,7 +576,7 @@ class SparseSmokeTest(unittest.TestCase):
         for storage in ("auto", "indexed"):
             with self.subTest(storage=storage):
                 with patch("taichi_volume_renderer.vdb.load_vdb", return_value=data):
-                    scene = SparseSmokeScene.from_file("test.vdb", lighting=False,
+                    scene = SparseScene.from_file("test.vdb", lighting=False,
                                                       background=(0, 0, 0), storage=storage)
                 self.assertEqual(scene._direct, storage == "auto")
                 scene._target[None] = [0.5, 0.5, 0.5]
@@ -632,7 +632,7 @@ class SparseSmokeTest(unittest.TestCase):
         data = SparseVolumeData([entity], np.zeros((1, 3), dtype=np.int32), table, blocks, None)
         for storage, intensity in (("indexed", None), ("direct", np.array([[35, 50, 65]], dtype=np.float32))):
             with self.subTest(storage=storage, intensity=intensity):
-                sparse = SparseSmokeScene(data, density=density, step_length=0.5,
+                sparse = SparseScene(data, density=density, step_length=0.5,
                                           point_lights_intensity=intensity, storage=storage)
                 dense = DisplayWindow(dense_density, dense_color, init_taichi=False,
                                       resolution=(24, 20), ray_tracing_step_size_factor=0.5,

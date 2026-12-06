@@ -42,13 +42,13 @@ def show_fountain(model):
     import taichi as ti
 
     from taichi_volume_renderer import DisplayWindow
-    from taichi_volume_renderer.sparse_smoke import SparseSmokeScene
+    from taichi_volume_renderer.sparse_scene import SparseScene
 
     from ..sparse_smoke import compress_highlights
 
     logging.basicConfig(level=logging.INFO)
     ti.init(arch=ti.gpu)
-    scene = SparseSmokeScene.from_vxb_scene(
+    scene = SparseScene.from_vxb_scene(
         model, camera="saved", step_length=.52, light_step_length=1.4,
         directional_light=((-0.71, -0.53, 0.45), (1.33, 1.20, 1.03)),
         ambient_light=(.60, .65, .73), refractive_shadow_passthrough=.5,
