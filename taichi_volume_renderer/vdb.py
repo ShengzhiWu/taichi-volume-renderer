@@ -5,7 +5,11 @@ from os import fspath
 
 import numpy as np
 
-from .sparse_data import Entity, SparseVolumeData
+from .sparse_data import Entity, SparseVolumeData, hierarchy_from_bricks
+
+
+# Spatial widths in the OpenVDB FloatGrid tree, from the highest bounded level.
+BRICK_SIZES = (4096, 128, 8)
 
 
 def load_vdb(path, *, grid_name=None):
@@ -56,6 +60,7 @@ def _density_bricks(grid):
     position = offset / size - rotation @ np.full(3, 0.5)
 
     bricks = {}
+    tiles = []
     lower = np.full(3, np.iinfo(np.int64).max, dtype=np.int64)
     upper = np.full(3, np.iinfo(np.int64).min, dtype=np.int64)
     for item in grid.iterOnValues():
@@ -67,6 +72,10 @@ def _density_bricks(grid):
         lo, hi = np.asarray(item.min), np.asarray(item.max) + 1
         lower = np.minimum(lower, lo)
         upper = np.maximum(upper, hi)
+        width = int(hi[0] - lo[0])
+        if width in BRICK_SIZES and np.all(hi - lo == width) and not np.any(lo % width):
+            tiles.append((width.bit_length() - 1, tuple(lo // width), density))
+            continue
         ranges = (range(int(a // 8), int((b - 1) // 8) + 1) for a, b in zip(lo, hi))
         for brick in product(*ranges):
             block = bricks.get(brick)
@@ -76,20 +85,16 @@ def _density_bricks(grid):
             x, y, z = (slice(a, b) for a, b in zip(np.maximum(lo - start, 0), np.minimum(hi - start, 8)))
             block[z, y, x] = density
 
-    if not bricks:
+    if not bricks and not tiles:
         raise ValueError("The VDB density grid has no nonzero active voxels")
-    sectors = {}
-    pool = np.empty((len(bricks), 512), dtype=np.float32)
-    for index, (brick, block) in enumerate(bricks.items()):
-        sector = tuple(axis // 16 for axis in brick)
-        table = sectors.get(sector)
-        if table is None:
-            table = sectors[sector] = np.full(4096, -1, dtype=np.int32)
-        x, y, z = (axis % 16 for axis in brick)
-        table[x + 16 * y + 256 * z] = index
+    origins = np.asarray(tuple(bricks), dtype=np.int32).reshape(-1, 3) * 8
+    pool = np.empty((len(bricks) + len(tiles), 512), dtype=np.float32)
+    for index, block in enumerate(bricks.values()):
         pool[index] = block.ravel()
-
-    coords = sorted(sectors)
+    uniform = []
+    for index, (shift, coord, density) in enumerate(tiles, len(bricks)):
+        pool[index] = density
+        uniform.append((shift, *coord, index))
+    coords, hierarchy = hierarchy_from_bricks(BRICK_SIZES, origins, uniform)
     entity = Entity(position, rotation, 0, len(coords), lower, upper)
-    return SparseVolumeData([entity], np.asarray(coords, dtype=np.int32),
-                            np.stack([sectors[coord] for coord in coords]), pool, None)
+    return SparseVolumeData([entity], coords, None, pool, None, tuple(uniform), hierarchy)

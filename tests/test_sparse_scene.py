@@ -599,15 +599,20 @@ class SparseSceneTest(unittest.TestCase):
 
     def test_vdb_import_preserves_active_tile_and_negative_coordinates(self):
         tile = SimpleNamespace(min=(-1, 0, 0), max=(1, 0, 0), value=0.125)
+        coarse = SimpleNamespace(min=(128, 0, 0), max=(255, 127, 127), value=0.25)
         transform = SimpleNamespace(isLinear=True, indexToWorld=lambda xyz: np.asarray(xyz) * 0.5)
-        grid = SimpleNamespace(background=0.0, transform=transform, iterOnValues=lambda: iter([tile]))
+        grid = SimpleNamespace(background=0.0, transform=transform, iterOnValues=lambda: iter([tile, coarse]))
         data = _density_bricks(grid)
 
+        self.assertIsNone(data.brick_ids)
+        self.assertEqual(data.hierarchy.sizes, (4096, 128, 8))
         np.testing.assert_array_equal(data.sectors, [[-1, 0, 0], [0, 0, 0]])
-        self.assertEqual(data.brick_ids[0, 15], 0)
-        self.assertEqual(data.brick_ids[1, 0], 1)
+        np.testing.assert_array_equal(data.hierarchy.mixed_origins, [[-8, 0, 0], [0, 0, 0]])
+        self.assertEqual(data.uniform_bricks, ((7, 1, 0, 0, 2),))
+        self.assertEqual(data.blocks.shape, (3, 512))
         np.testing.assert_array_equal(data.blocks[0, :8], [0, 0, 0, 0, 0, 0, 0, 0.125])
         np.testing.assert_array_equal(data.blocks[1, :3], [0.125, 0.125, 0])
+        np.testing.assert_array_equal(data.blocks[2], np.full(512, .25, np.float32))
 
     def test_point_lit_sparse_volume_matches_padded_dense_renderer(self):
         ti.init(arch=ti.cpu)

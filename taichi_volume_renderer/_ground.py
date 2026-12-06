@@ -6,7 +6,7 @@ from itertools import product
 
 import numpy as np
 
-from .sparse_data import SparseVolumeData
+from .sparse_data import SparseVolumeData, hierarchy_from_bricks
 
 
 def _columns(data, entity, axes, upward, channel):
@@ -52,6 +52,19 @@ def _non_air(samples, channel=None):
     return samples[..., 3] != 0 if samples.ndim and samples.shape[-1] == 4 else samples != 0
 
 
+def _restore_edited_hierarchy(data, sizes):
+    """Index explicitly edited ground voxels at the original file levels."""
+    origins = np.empty((len(data.blocks) - len(data.uniform_bricks), 3), dtype=np.int32)
+    for sector, table in zip(data.sectors, data.brick_ids):
+        slots = np.flatnonzero(table >= 0)
+        local = np.column_stack((slots & 15, (slots >> 4) & 15, slots >> 8))
+        origins[table[slots]] = sector * 128 + local * 8
+
+    sectors, hierarchy = hierarchy_from_bricks(sizes, origins, data.uniform_bricks)
+    entity = replace(data.entities[0], first_sector=0, end_sector=len(sectors))
+    return replace(data, entities=[entity], sectors=sectors, brick_ids=None, hierarchy=hierarchy)
+
+
 def _thicken_ground(data, depth, *, channel=None):
     """Add ground voxels to entities with vertical voxel columns while preserving entity transforms."""
     if (isinstance(depth, (bool, np.bool_))
@@ -63,8 +76,6 @@ def _thicken_ground(data, depth, *, channel=None):
     if depth >= 2**32:
         raise ValueError("Ground thickness extends outside signed voxel coordinates")
     if data.hierarchy is not None:
-        from .vxb_scene import restore_edited_hierarchy
-
         # The ground editor works by 8³ columns. Build its temporary index
         # only for mixed leaves and keep all native uniform leaves intact.
         coordinates = data.hierarchy.mixed_origins // 8
@@ -75,7 +86,7 @@ def _thicken_ground(data, depth, *, channel=None):
         tables[inverse, slots] = np.arange(len(coordinates), dtype=np.int32)
         entity = replace(data.entities[0], first_sector=0, end_sector=len(sectors))
         edit_data = replace(data, entities=[entity], sectors=sectors, brick_ids=tables, hierarchy=None)
-        return restore_edited_hierarchy(_thicken_ground(edit_data, depth, channel=channel), data.hierarchy.sizes)
+        return _restore_edited_hierarchy(_thicken_ground(edit_data, depth, channel=channel), data.hierarchy.sizes)
 
     regular_count = len(data.blocks) - len(data.uniform_bricks)
     additions = []

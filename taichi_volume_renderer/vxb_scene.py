@@ -136,54 +136,6 @@ def _load_bricks(read_roots, sizes, materials, columns, density, *, packed_indic
                             blocks, None, tuple(uniform_bricks), hierarchy)
 
 
-def restore_edited_hierarchy(data, sizes):
-    """Index explicitly edited ground voxels at the original file levels."""
-    origins = np.empty((len(data.blocks) - len(data.uniform_bricks), 3), dtype=np.int32)
-    for sector, table in zip(data.sectors, data.brick_ids):
-        slots = np.flatnonzero(table >= 0)
-        local = np.column_stack((slots & 15, (slots >> 4) & 15, slots >> 8))
-        origins[table[slots]] = sector * 128 + local * 8
-
-    trees = {}
-
-    def insert(origin, size, row):
-        root = tuple(int(axis) // sizes[0] for axis in origin)
-        tree = trees
-        key = root
-        for parent, child in zip(sizes, sizes[1:]):
-            if size == parent:
-                break
-            tree = tree.setdefault(key, {})
-            if not isinstance(tree, dict):
-                raise ValueError("Ground edit overlaps a uniform VXB brick")
-            ratio = parent // child
-            x, y, z = (int(axis) // child % ratio for axis in origin)
-            key = x + ratio * (y + ratio * z)
-        if key in tree:
-            raise ValueError("Ground edit overlaps a uniform VXB brick")
-        tree[key] = row
-
-    for level, x, y, z, row in data.uniform_bricks:
-        size = 1 << level
-        insert((x * size, y * size, z * size), size, row)
-    for row, origin in enumerate(origins):
-        insert(origin, 8, row)
-
-    roots = sorted(trees)
-    counts = [0, 0, 0]
-    for root in roots:
-        _tree_counts(trees[root], True, counts)
-    nodes = np.empty((counts[0], 3), dtype=np.int32)
-    next_index = len(roots)
-    for index, root in enumerate(roots):
-        origin = tuple(axis * sizes[0] for axis in root)
-        next_index = _write_tree(nodes, index, next_index, 0, trees[root], origin, sizes,
-                                 lambda row, _origin, _size: row)
-    entity = replace(data.entities[0], first_sector=0, end_sector=len(roots))
-    return replace(data, entities=[entity], sectors=np.asarray(roots, dtype=np.int32), brick_ids=None,
-                   hierarchy=BrickHierarchy(sizes, nodes, origins))
-
-
 def load_vxb_volume(path, density, *, frame=0, editable=False):
     frame = index(frame)
     if frame == 0:

@@ -116,6 +116,46 @@ def _write_tree(nodes, index, next_index, slot, brick, origin, sizes, write_leaf
     return next_index
 
 
+def hierarchy_from_bricks(sizes, origins, uniform_bricks):
+    """Index mixed rows followed by uniform rows at their native levels."""
+    trees = {}
+
+    def insert(origin, size, row):
+        root = tuple(int(axis) // sizes[0] for axis in origin)
+        tree = trees
+        key = root
+        for parent, child in zip(sizes, sizes[1:]):
+            if size == parent:
+                break
+            tree = tree.setdefault(key, {})
+            if not isinstance(tree, dict):
+                raise ValueError("Overlapping sparse bricks")
+            ratio = parent // child
+            x, y, z = (int(axis) // child % ratio for axis in origin)
+            key = x + ratio * (y + ratio * z)
+        if key in tree:
+            raise ValueError("Overlapping sparse bricks")
+        tree[key] = row
+
+    for level, x, y, z, row in uniform_bricks:
+        size = 1 << level
+        insert((x * size, y * size, z * size), size, row)
+    for row, origin in enumerate(origins):
+        insert(origin, 8, row)
+
+    roots = sorted(trees)
+    def node_count(node):
+        return 1 + sum(map(node_count, node.values())) if isinstance(node, dict) else 1
+
+    nodes = np.empty((sum(map(node_count, trees.values())), 3), dtype=np.int32)
+    next_index = len(roots)
+    for index, root in enumerate(roots):
+        origin = tuple(axis * sizes[0] for axis in root)
+        next_index = _write_tree(nodes, index, next_index, 0, trees[root], origin, sizes,
+                                 lambda row, _origin, _size: row)
+    return np.asarray(roots, dtype=np.int32), BrickHierarchy(sizes, nodes, origins)
+
+
 def canvas_layout(canvas, *, compact=False):
     """Compile the renderer index without reading or copying voxel values."""
     layers = canvas.layers

@@ -37,7 +37,7 @@ We tested the interactive GPU viewer with a scene spanning 4224 × 3840 × 640 v
 
 #### OpenVDB
 
-OpenVDB (`.vdb`) is a familiar interchange format for sparse volumes. The sparse viewer reads active voxels and constant-value tiles into bricks. Install the OpenVDB Python binding (`openvdb` or `pyopenvdb`) and run the viewer from a source checkout.
+OpenVDB (`.vdb`) is an interchange format for sparse volumes. The sparse viewer imports active voxels into a compact brick hierarchy and preserves constant-value tiles at their native levels. Install the OpenVDB Python binding (`openvdb` or `pyopenvdb`) and run the viewer from a source checkout.
 
 ```bash
 python -m examples.sparse_smoke "path/to/cloud.vdb"
@@ -176,8 +176,8 @@ The sparse canvas stores its topology as an editable tree of brick references. E
 
 The renderer uses two GPU lookup layouts.
 
-- **Compact hierarchy** (VXB and ordinary canvas scenes, recommended). Each node's children occupy a contiguous range. A ray directly indexes a full group or binary-searches a partially occupied one. Large empty regions can be skipped at their own level, and uniform bricks can occupy any level.
-- **Sector brick table** (only for scenes loaded directly from CXW or VDB). Each occupied 128³-voxel sector has 4096 entries for its 8³ bricks. After locating the sector, the renderer uses the local brick coordinates for a single table lookup. Empty regions can be skipped by sector or by 8³ brick.
+- **Compact hierarchy** (VXB, VDB, and ordinary canvas scenes, recommended). Each node's children occupy a contiguous range. A ray directly indexes a full group or binary-searches a partially occupied one. Large empty regions can be skipped at their own level, and uniform bricks can occupy any level.
+- **Sector brick table** (for scenes loaded directly from CXW). Each occupied 128³-voxel sector has 4096 entries for its 8³ bricks. After locating the sector, the renderer uses the local brick coordinates for a single table lookup. Empty regions can be skipped by sector or by 8³ brick.
 
 Maintaining contiguous child ranges during frequent insertions and deletions could require moving nodes and updating references. The renderer therefore prepares a lookup table from the canvas topology when rendering a scene or frame. The canvas tree and the renderer's lookup table reference the same GPU voxel rows, including when rendering an editable canvas loaded from a file.
 
