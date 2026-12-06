@@ -143,7 +143,12 @@ The VXB renderer follows the brick hierarchy declared in the file. Uniform brick
 
 The sparse canvas stores its topology as an editable tree of brick references. Edits can insert or remove children locally, and animation snapshots can share unchanged branches and voxel rows.
 
-The renderer uses compact GPU lookup tables. In its hierarchical layout, each node's children occupy a contiguous range, so a ray can directly index a full group or binary-search a partially occupied one. Maintaining those ranges during frequent insertions and deletions could require moving nodes and updating references. The renderer therefore builds a lookup table from the canvas topology when preparing a scene or frame. Both representations reference the same GPU voxel rows when rendering a canvas, including an editable canvas loaded from a file.
+The renderer uses two GPU lookup layouts.
+
+- **Compact hierarchy** (VXB and ordinary canvas scenes, recommended). Each node's children occupy a contiguous range. A ray directly indexes a full group or binary-searches a partially occupied one. Large empty regions can be skipped at their own level, and uniform bricks can occupy any level.
+- **Sector brick table** (only for scenes loaded directly from CXW or VDB). Each occupied 128³-voxel sector has 4096 entries for its 8³ bricks. After locating the sector, the renderer uses the local brick coordinates for a single table lookup. Empty regions can be skipped by sector or by 8³ brick.
+
+Maintaining contiguous child ranges during frequent insertions and deletions could require moving nodes and updating references. The renderer therefore prepares a lookup table from the canvas topology when rendering a scene or frame. The canvas tree and the renderer's lookup table reference the same GPU voxel rows, including when rendering an editable canvas loaded from a file.
 
 Changes to the brick topology or its GPU row references require updating the renderer's lookup tables. `iter_canvas_frames()` builds and uploads the tables for each snapshot, including snapshots with identical layouts. Rendering a static scene repeatedly reuses its tables. A field registered through `from_gpu_bricks()` also reuses its tables as voxel values change in place at fixed brick coordinates.
 
