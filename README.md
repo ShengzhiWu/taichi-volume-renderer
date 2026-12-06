@@ -352,13 +352,21 @@ Although fully restoring the scene's original dynamic range and lighting details
 
 ## Refraction
 
-Supplying an index of refraction (IOR) enables refraction in interface mode by default. Interface mode uses the IOR on each side of a sampled boundary and estimates the normal from nearby voxels. By default, Fresnel reflection samples the scene background. At total internal reflection, the ray continues along the reflected direction. After 19 interface interactions, the ray continues without further interface interactions. Use `refraction_mode="gradient"` for a continuous index field. This mode bends the ray according to the local IOR gradient and ends it at total internal reflection.
-
-For dense `DisplayWindow(...)` and `plot_volume()`, pass an `index_of_refraction` field with the same shape as the density field. Sparse inputs supply IOR through the material data or the indexed Python API described under [Sparse Scenes](#sparse-scenes).
+To enable refraction, supply an index of refraction (IOR). For dense `DisplayWindow(...)` and `plot_volume()`, pass an `index_of_refraction` field with the same shape as the density field. Sparse inputs supply IOR through the material data or the indexed Python API described under [Sparse Scenes](#sparse-scenes).
 
 With refraction enabled, camera rays are limited to 10000 steps by default. Straight rays have no default step limit. To set the limit explicitly, use `ray_tracing_max_steps=N` for dense scenes or `max_steps=N` for sparse scenes in Python. The sparse CLI uses `--max-steps N`. The sparse renderer counts steps skipped through empty space toward the limit.
 
+### Interface Refraction
+
+Interface mode is the default (`refraction_mode="interface"`) and suits materials with distinct boundaries, such as glass and water. It uses the IOR on each side of a sampled boundary and estimates the normal from nearby voxels. By default, Fresnel reflection samples the scene background. At total internal reflection, the ray continues along the reflected direction. After 19 interface interactions, the ray continues without further interface interactions.
+
 Sparse camera rays in interface mode and caustic photons share the same voxel face normal estimator. The option `--interface-normal-neighborhood "3*3*2"` (the default) uses 18 voxels. Use `"2*2*2"` for the trilinear gradient from eight voxels, or `"5*5*4"` and `"11*11*8"` for wider smoothing with 100 and 968 voxels respectively. The Python argument is `interface_normal_neighborhood`. Material-supplied normals take precedence.
+
+The [Fountain Example](#fountain-example) uses interface refraction for the water.
+
+### Gradient Refraction
+
+Use `refraction_mode="gradient"` for a continuous index field. This mode bends the ray according to the local IOR gradient and ends it at total internal reflection.
 
 The examples pictured below explicitly use `refraction_mode="gradient"` to reproduce the illustrated continuous-gradient behavior. Run the glass ball with `python -m examples.refraction`, the fluid example with `python -m examples.pbf3d`, or the mirage with `python -m examples.mirage`.
 
