@@ -57,7 +57,7 @@ class SparseScene(_OrbitScene):
         return cls(_thicken_ground(load_cxw(path), thicken_ground), gamma=gamma, **options)
 
     @classmethod
-    def from_gpu_bricks(cls, coordinates, values, **options):
+    def from_gpu_bricks(cls, coordinates, values, *, emission_field=None, **options):
         """Borrow a Taichi f32 RGBA vector field of shape (brick_count, 512).
 
         Each row corresponds to one XYZ coordinate in units of 8³ bricks. The
@@ -66,6 +66,7 @@ class SparseScene(_OrbitScene):
 
         The registered coordinates stay fixed. Update the field with Taichi
         kernels and call update_light() before rendering changed values.
+        An optional f32 RGB emission field has the same brick and voxel axes.
         """
         if (not isinstance(values, ti.MatrixField) or values.n != 4 or values.m != 1
                 or values.dtype != ti.f32 or len(values.shape) != 2 or values.shape[1] != 512):
@@ -76,7 +77,11 @@ class SparseScene(_OrbitScene):
         data = brick_layout(coordinates)
         if values.shape[0] != len(data.hierarchy.mixed_origins):
             raise ValueError("Expected one field row per brick coordinate")
-        return cls(data, _gpu_values=values, **options)
+        if emission_field is not None and (
+                not isinstance(emission_field, ti.MatrixField) or emission_field.n != 3 or emission_field.m != 1
+                or emission_field.dtype != ti.f32 or emission_field.shape != values.shape):
+            raise ValueError("Expected an f32 RGB emission field matching the GPU brick shape")
+        return cls(data, _gpu_values=values, _gpu_emission=emission_field, **options)
 
     @classmethod
     def from_file(cls, path, *, grid_name=None, thicken_ground=0,
@@ -326,6 +331,7 @@ class SparseScene(_OrbitScene):
         reflection_environment=None, refractive_shadow_passthrough="auto", caustic_photon_density=None,
         caustic_multiplier=1.0, caustic_dispersion=0.0, caustic_spectral_samples=3,
         interface_normal_neighborhood="3*3*2", *, _frame_capacity=None, _gpu_values=None, _gpu_schema=None,
+        _gpu_emission=None,
     ):
         """Use voxel units for ray steps and the dense scene's units for point lights.
 
@@ -411,7 +417,9 @@ class SparseScene(_OrbitScene):
         self._interface = self._refractive and refraction_mode == "interface"
         self._has_interface_normals = interface_normals is not None and (self._interface or self._caustic_density is not None)
         self._use_interface_normals = self._interface and self._has_interface_normals
-        self._emissive = emission is not None
+        self._gpu_emission = _gpu_emission
+        self._has_gpu_emission = _gpu_emission is not None
+        self._emissive = emission is not None or self._has_gpu_emission
         default_max_steps = REFRACTIVE_MAX_STEPS if self._refractive else 0
         self._max_steps = default_max_steps if max_steps is None else int(max_steps)
         super().__init__(background)
@@ -433,7 +441,7 @@ class SparseScene(_OrbitScene):
             self._gpu_schema, self._gpu_defaults, self._gpu_gamma = _gpu_schema, (1., 1., 1., density), gamma
         if self._shared_rows:
             self._gpu_row_capacity = _gpu_values.shape[0]
-        if self._emissive:
+        if emission is not None:
             if self._direct or data.blocks is not None and data.blocks.dtype != np.uint16:
                 raise ValueError("Emission requires indexed uint16 material codes")
             emitted = np.asarray(emission, dtype=np.float32)
@@ -792,7 +800,9 @@ class SparseScene(_OrbitScene):
     @ti.func
     def _outgoing_radiance(self, brick, voxel, albedo, incident):
         radiance = albedo * incident
-        if ti.static(self._emissive):
+        if ti.static(self._has_gpu_emission):
+            radiance += self._gpu_emission[brick, voxel]
+        elif ti.static(self._emissive):
             radiance += self._emission[self._block_code(brick, voxel)]
         return radiance
 

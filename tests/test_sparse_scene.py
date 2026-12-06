@@ -22,6 +22,19 @@ from taichi_volume_renderer.vxb_scene import build_vxb_frame, load_vxb_volume
 
 
 class SparseSceneTest(unittest.TestCase):
+    def test_gpu_brick_emission_can_be_updated_in_place(self):
+        ti.init(arch=ti.cpu)
+        self.addCleanup(ti.reset)
+        values = ti.Vector.field(4, ti.f32, shape=(1, 512))
+        emission = ti.Vector.field(3, ti.f32, shape=values.shape)
+        values[0, 0] = [.1, .2, .3, .25]
+        scene = SparseScene.from_gpu_bricks([(0, 0, 0)], values, emission_field=emission,
+                                            directional_light=((0., 0., 1.), (0., 0., 0.)))
+        for color in ([0., .5, .25], [.1, .2, .3]):
+            emission[0, 0] = color
+            scene.update_light()
+            np.testing.assert_allclose(scene._light_cache[0, 0].to_numpy(), color)
+
     def test_directional_and_point_lights_add(self):
         ti.init(arch=ti.cpu)
         self.addCleanup(ti.reset)
