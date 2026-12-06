@@ -356,6 +356,7 @@ class SparseScene(_OrbitScene):
         self._stop_threshold = float(stop_threshold)
         self._lighting = bool(lighting)
         self._directional = directional_light is not None
+        self._point_lit = not self._directional or point_lights_pos is not None or point_lights_intensity is not None
         self._use_reflection_environment = reflection_environment is not None
         if self._use_reflection_environment:
             if not self._lighting or not self._directional:
@@ -465,19 +466,18 @@ class SparseScene(_OrbitScene):
         self._world_extent = ti.Vector.field(3, dtype=ti.f32, shape=())
         self._world_center = ti.Vector.field(3, dtype=ti.f32, shape=())
         self._set_world_bounds(data)
+        light_colors = [ambient[None, :]]
         if self._lighting:
             self._ambient = ti.Vector.field(3, dtype=ti.f32, shape=())
             self._ambient[None] = ambient
         if self._lighting and self._directional:
-            if point_lights_pos is not None or point_lights_intensity is not None:
-                raise ValueError("Specify a directional light or point lights")
             direction, intensity = directional_light_parameters(directional_light)
             self._light_direction = ti.Vector.field(3, dtype=ti.f32, shape=())
             self._light_direction[None] = direction
             self._light_color = ti.Vector.field(3, dtype=ti.f32, shape=())
             self._light_color[None] = intensity
-            self._init_light_cache(data, np.vstack((ambient, intensity)))
-        elif self._lighting:
+            light_colors.append(intensity[None, :])
+        if self._lighting and self._point_lit:
             if point_lights_pos is None:
                 point_lights_pos = [[0, 0, 5]]
             positions = np.asarray(point_lights_pos, dtype=np.float32)
@@ -492,7 +492,9 @@ class SparseScene(_OrbitScene):
             self._lights_intensity = ti.Vector.field(3, dtype=ti.f32, shape=len(positions))
             self._lights_pos.from_numpy(np.ascontiguousarray(positions))
             self._lights_intensity.from_numpy(intensities)
-            self._init_light_cache(data, np.vstack((ambient, intensities)))
+            light_colors.append(intensities)
+        if self._lighting:
+            self._init_light_cache(data, np.concatenate(light_colors))
         self._saved_camera_pose = data.player_pose
         self.set_view(camera)
         self.render = self._make_render()
@@ -1293,7 +1295,7 @@ class SparseScene(_OrbitScene):
             if ti.static(self._directional):
                 visibility = self._light_transmittance(voxel_center, self._light_direction[None])
                 light += self._light_color[None] * visibility
-            else:
+            if ti.static(self._point_lit):
                 pos = (voxel_center - self._world_center[None]) / self._volume_scale()
                 for i in range(self._lights_pos.shape[0]):
                     offset = self._lights_pos[i] - pos

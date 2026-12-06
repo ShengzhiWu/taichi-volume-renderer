@@ -22,6 +22,22 @@ from taichi_volume_renderer.vxb_scene import build_vxb_frame, load_vxb_volume
 
 
 class SparseSceneTest(unittest.TestCase):
+    def test_directional_and_point_lights_add(self):
+        ti.init(arch=ti.cpu)
+        self.addCleanup(ti.reset)
+        values = ti.Vector.field(4, ti.f32, shape=(1, 512))
+        values[0, 0] = [1., 1., 1., .25]
+        options = (
+            {"directional_light": ((0., 0., 1.), (.4, .6, .8))},
+            {"point_lights_pos": [[0., 0., 2.]], "point_lights_intensity": [[1., 2., 3.]]},
+        )
+        radiance = []
+        for lights in (*options, options[0] | options[1]):
+            scene = SparseScene.from_gpu_bricks([(0, 0, 0)], values, **lights)
+            scene.update_light()
+            radiance.append(scene._light_cache[0, 0].to_numpy())
+        np.testing.assert_allclose(radiance[2], radiance[0] + radiance[1], rtol=1e-6)
+
     def test_file_canvas_retains_custom_channels_and_uniform_levels(self):
         ti.init(arch=ti.cpu)
         self.addCleanup(ti.reset)
