@@ -80,6 +80,8 @@ For scenes with solid, opaque objects, `optimize_hidden_regions(scene, target_ma
 
 The procedural fountain in `examples/fountain` generates carved limestone, water jets, and foam. By default, it builds the scene in memory and opens the interactive window with the fountain camera, pool-surface normals, and caustics. Pass `--no-merge-hidden-materials` to preserve interior stone colors.
 
+![Procedural limestone fountain rendered with the default settings](images/fountain.jpg)
+
 From a source checkout, install the project and Numba, then open the fountain.
 
 ```bash
