@@ -22,6 +22,35 @@ from taichi_volume_renderer.vxb_scene import build_vxb_frame, load_vxb_volume
 
 
 class SparseSceneTest(unittest.TestCase):
+    def test_lighting_pass_masks_transparent_nonreceiving_material(self):
+        ti.init(arch=ti.cpu)
+        self.addCleanup(ti.reset)
+        values = ti.Vector.field(4, ti.f32, shape=(1, 512))
+        ids = ti.field(ti.i32, shape=values.shape)
+        emission = ti.Vector.field(3, ti.f32, shape=values.shape)
+        values[0, 0] = [1., 1., 1., .25]
+        values[0, 64] = [1., 1., 1., .5]
+        ids[0, 64] = 1
+        emission[0, 64] = [.1, .2, .3]
+        scene = SparseScene.from_gpu_bricks(
+            [(0, 0, 0)], values, material_ids=ids, emission_field=emission,
+            directional_light=((0., 0., 1.), (1., 1., 1.)), ambient_light=(.1, .1, .1),
+            point_lights_pos=[[-.4375, -.4375, 1.]], point_lights_intensity=[[1., 1., 1.]],
+            light_step_length=.5,
+        )
+        scene.update_light(point_lights=[False])
+        base = scene._light_cache.to_numpy()
+        scene.update_light(directional=False, ambient=False, point_lights=[True],
+                           receives_light=[True, False], accumulate=True)
+        shadowed = scene._light_cache.to_numpy()
+        scene.update_light(point_lights=[False])
+        scene.update_light(directional=False, ambient=False, point_lights=[True],
+                           casts_shadow=[True, False], receives_light=[True, False], accumulate=True)
+        unshadowed = scene._light_cache.to_numpy()
+        np.testing.assert_array_equal(base[0, 64], unshadowed[0, 64])
+        self.assertGreater(shadowed[0, 0, 0], base[0, 0, 0])
+        self.assertGreater(unshadowed[0, 0, 0], shadowed[0, 0, 0])
+
     def test_gpu_brick_emission_can_be_updated_in_place(self):
         ti.init(arch=ti.cpu)
         self.addCleanup(ti.reset)

@@ -57,7 +57,7 @@ class SparseScene(_OrbitScene):
         return cls(_thicken_ground(load_cxw(path), thicken_ground), gamma=gamma, **options)
 
     @classmethod
-    def from_gpu_bricks(cls, coordinates, values, *, emission_field=None, **options):
+    def from_gpu_bricks(cls, coordinates, values, *, emission_field=None, material_ids=None, **options):
         """Borrow a Taichi f32 RGBA vector field of shape (brick_count, 512).
 
         Each row corresponds to one XYZ coordinate in units of 8³ bricks. The
@@ -67,6 +67,7 @@ class SparseScene(_OrbitScene):
         The registered coordinates stay fixed. Update the field with Taichi
         kernels and call update_light() before rendering changed values.
         An optional f32 RGB emission field has the same brick and voxel axes.
+        An optional i32 material ID field indexes the lighting pass masks.
         """
         if (not isinstance(values, ti.MatrixField) or values.n != 4 or values.m != 1
                 or values.dtype != ti.f32 or len(values.shape) != 2 or values.shape[1] != 512):
@@ -81,7 +82,10 @@ class SparseScene(_OrbitScene):
                 not isinstance(emission_field, ti.MatrixField) or emission_field.n != 3 or emission_field.m != 1
                 or emission_field.dtype != ti.f32 or emission_field.shape != values.shape):
             raise ValueError("Expected an f32 RGB emission field matching the GPU brick shape")
-        return cls(data, _gpu_values=values, _gpu_emission=emission_field, **options)
+        if material_ids is not None and (not isinstance(material_ids, ti.ScalarField)
+                                         or material_ids.dtype != ti.i32 or material_ids.shape != values.shape):
+            raise ValueError("Expected an i32 material ID field matching the GPU brick shape")
+        return cls(data, _gpu_values=values, _gpu_emission=emission_field, _gpu_material_ids=material_ids, **options)
 
     @classmethod
     def from_file(cls, path, *, grid_name=None, thicken_ground=0,
@@ -331,7 +335,7 @@ class SparseScene(_OrbitScene):
         reflection_environment=None, refractive_shadow_passthrough="auto", caustic_photon_density=None,
         caustic_multiplier=1.0, caustic_dispersion=0.0, caustic_spectral_samples=3,
         interface_normal_neighborhood="3*3*2", *, _frame_capacity=None, _gpu_values=None, _gpu_schema=None,
-        _gpu_emission=None,
+        _gpu_emission=None, _gpu_material_ids=None,
     ):
         """Use voxel units for ray steps and the dense scene's units for point lights.
 
@@ -419,6 +423,8 @@ class SparseScene(_OrbitScene):
         self._use_interface_normals = self._interface and self._has_interface_normals
         self._gpu_emission = _gpu_emission
         self._has_gpu_emission = _gpu_emission is not None
+        self._gpu_material_ids = _gpu_material_ids
+        self._has_gpu_material_ids = _gpu_material_ids is not None
         self._emissive = emission is not None or self._has_gpu_emission
         default_max_steps = REFRACTIVE_MAX_STEPS if self._refractive else 0
         self._max_steps = default_max_steps if max_steps is None else int(max_steps)
@@ -772,16 +778,50 @@ class SparseScene(_OrbitScene):
         if self._has_uniform_light or self._shared_rows:
             self._set_volume_field("_light_rows", light_rows, capacity=None if self._shared_rows else "bricks")
 
-    def update_light(self):
-        """Overwrite the radiance cache with direct lighting and material emission."""
+    def update_light(self, *, directional=True, ambient=True, point_lights=None,
+                     casts_shadow=None, receives_light=None, accumulate=False):
+        """Compute a lighting pass and optionally add it to the radiance cache.
+
+        Boolean point_lights entries follow constructor order. Material masks
+        use material IDs 0–65535 and default to True for omitted IDs. Direct
+        bricks without a material ID field use ID zero. A fresh pass resets
+        the cache and adds material emission once, including for nonreceivers.
+        """
         if self._lighting:
+            selected = not directional or not ambient or point_lights is not None or accumulate
+            masked = casts_shadow is not None or receives_light is not None
+            if selected or masked:
+                count = self._lights_pos.shape[0] if self._point_lit else 0
+                points = np.ones(count, dtype=np.int32) if point_lights is None else np.asarray(point_lights)
+                if points.shape != (count,) or np.any((points != 0) & (points != 1)):
+                    raise ValueError("Expected one boolean per configured point light")
+                if not hasattr(self, "_pass_options"):
+                    self._pass_options = ti.Vector.field(4, ti.i32, shape=())
+                    self._pass_points = ti.field(ti.i32, shape=max(1, count))
+                self._pass_options[None] = (directional, ambient, accumulate, points.any())
+                if count:
+                    self._pass_points.from_numpy(np.ascontiguousarray(points, dtype=np.int32))
+                if masked:
+                    masks = np.ones((65536, 2), dtype=np.int32)
+                    for column, mask in enumerate((casts_shadow, receives_light)):
+                        if mask is not None:
+                            mask = np.asarray(mask)
+                            if mask.ndim != 1 or len(mask) > 65536 or np.any((mask != 0) & (mask != 1)):
+                                raise ValueError("Expected a boolean array of up to 65536 material flags")
+                            masks[:len(mask), column] = mask
+                    if not hasattr(self, "_pass_materials"):
+                        self._pass_materials = ti.Vector.field(2, ti.i32, shape=65536)
+                    self._pass_materials.from_numpy(masks)
             # Use short launches for desktop GPUs that enforce a kernel timeout.
             batch_size = 512
+            if selected and self._point_lit:
+                batch_size = max(1, 4096 // max(8, int(points.sum())))
             for first in range(0, self._mixed_light_count, batch_size):
-                self._cache_lighting(first, min(first + batch_size, self._mixed_light_count))
+                self._cache_lighting(first, min(first + batch_size, self._mixed_light_count), selected, masked)
             uniform_batch_size = 8192
             for first in range(0, self._uniform_light_count, uniform_batch_size):
-                self._cache_uniform_lighting(first, min(first + uniform_batch_size, self._uniform_light_count))
+                self._cache_uniform_lighting(first, min(first + uniform_batch_size, self._uniform_light_count),
+                                             selected, masked)
             ti.sync()
 
     def update_caustics(self):
@@ -806,8 +846,40 @@ class SparseScene(_OrbitScene):
             radiance += self._emission[self._block_code(brick, voxel)]
         return radiance
 
+    @ti.func
+    def _lighting_material(self, brick, voxel):
+        code = 0
+        if ti.static(self._has_gpu_material_ids):
+            code = self._gpu_material_ids[brick, voxel]
+        elif ti.static(not self._direct):
+            code = self._block_code(brick, voxel)
+        return code
+
+    @ti.func
+    def _casts_shadow(self, brick, voxel, masked: ti.template()):
+        casts = True
+        if ti.static(masked):
+            casts = self._pass_materials[self._lighting_material(brick, voxel)].x != 0
+        return casts
+
+    @ti.func
+    def _pass_radiance(self, brick, voxel, material, center, selected: ti.template(), masked: ti.template()):
+        incident = ti.Vector.zero(ti.f32, 3)
+        receives = True
+        if ti.static(masked):
+            receives = self._pass_materials[self._lighting_material(brick, voxel)].y != 0
+        if receives:
+            incident = self._sample_light(center, selected, masked)
+        radiance = material.xyz * incident
+        include_emission = True
+        if ti.static(selected):
+            include_emission = self._pass_options[None].z == 0
+        if include_emission:
+            radiance = self._outgoing_radiance(brick, voxel, material.xyz, incident)
+        return radiance
+
     @ti.kernel
-    def _cache_lighting(self, first: ti.i32, end: ti.i32):
+    def _cache_lighting(self, first: ti.i32, end: ti.i32, selected: ti.template(), masked: ti.template()):
         for row, voxel in ti.ndrange((first, end), 512):
             location = self._brick_locations[row]
             brick = self._mixed_light_bricks[row]
@@ -816,17 +888,23 @@ class SparseScene(_OrbitScene):
                 coordinates = location.xyz + ti.Vector([voxel & 7, (voxel >> 3) & 7, voxel >> 6])
                 entity = location.w
                 center = self._positions[entity] + self._rotations[entity] @ (ti.cast(coordinates, ti.f32) + 0.5)
-                light = self._outgoing_radiance(brick, voxel, material.xyz, self._sample_light(center))
+                light = self._pass_radiance(brick, voxel, material, center, selected, masked)
                 for channel in ti.static(range(self._light_channels)):
+                    if ti.static(selected):
+                        if self._pass_options[None].z != 0:
+                            light[channel] += self._light_cache[row, voxel][channel]
                     self._light_cache[row, voxel][channel] = light[channel]
 
     @ti.kernel
-    def _cache_uniform_lighting(self, first: ti.i32, end: ti.i32):
+    def _cache_uniform_lighting(self, first: ti.i32, end: ti.i32, selected: ti.template(), masked: ti.template()):
         for row in range(first, end):
             brick = self._uniform_light_bricks[row]
             material = self._sample_voxel(brick, 0, True)
-            light = self._outgoing_radiance(brick, 0, material.xyz, self._sample_light(self._uniform_light_centers[row]))
+            light = self._pass_radiance(brick, 0, material, self._uniform_light_centers[row], selected, masked)
             for channel in ti.static(range(self._light_channels)):
+                if ti.static(selected):
+                    if self._pass_options[None].z != 0:
+                        light[channel] += self._uniform_light_cache[row][channel]
                 self._uniform_light_cache[row][channel] = light[channel]
 
     @ti.kernel
@@ -1051,14 +1129,15 @@ class SparseScene(_OrbitScene):
         return intersect_box(origin, direction, center - half_extent, center + half_extent, 0.0, 1e30)
 
     @ti.func
-    def _refractive_shadow(self, origin, direction, end):
+    def _refractive_shadow(self, origin, direction, end, masked: ti.template() = False):
         blocked, t = False, 0.
         while t <= end and not blocked:
             next_sample = 1e30
             for entity in range(self.entity_count):
                 next_entity, brick, index, voxel, _ = self._lookup(origin, direction, t, 1e30, entity, True)
                 if brick >= 0:
-                    if self._ior[self._block_code(brick, index)] != self._ior[0]:
+                    if (self._casts_shadow(brick, index, masked)
+                            and self._ior[self._block_code(brick, index)] != self._ior[0]):
                         blocked = True
                         break
                     rotation = self._rotations[entity].transpose()
@@ -1075,12 +1154,12 @@ class SparseScene(_OrbitScene):
         return blocked
 
     @ti.func
-    def _light_transmittance(self, origin, direction):
+    def _light_transmittance(self, origin, direction, masked: ti.template() = False):
         transmittance, t = 1.0, 0.0
         _, end = self._volume_interval(origin, direction)
         shadow_weight = 1.
         if ti.static(self._refractive_shadow_passthrough < 1.):
-            if self._refractive_shadow(origin, direction, end):
+            if self._refractive_shadow(origin, direction, end, masked):
                 # The opaque endpoint contributes zero direct light at this voxel.
                 shadow_weight *= self._refractive_shadow_passthrough
         if shadow_weight == 0.:
@@ -1097,7 +1176,7 @@ class SparseScene(_OrbitScene):
                     origin, direction, sample_t, 1e30, entity, forward_voxel=True,
                 )
                 next_sample = ti.min(next_sample, next_entity_sample)
-                if brick >= 0:
+                if brick >= 0 and self._casts_shadow(brick, voxel, masked):
                     density += self._sample_voxel(brick, voxel, False).w
             if next_sample > end:
                 break
@@ -1298,21 +1377,34 @@ class SparseScene(_OrbitScene):
         return scale
 
     @ti.func
-    def _sample_light(self, voxel_center):
+    def _sample_light(self, voxel_center, selected: ti.template() = False, masked: ti.template() = False):
         light = ti.Vector([1.0, 1.0, 1.0])
         if ti.static(self._lighting):
             light = self._ambient[None]
+            sun = True
+            points = True
+            if ti.static(selected):
+                if self._pass_options[None].y == 0:
+                    light = ti.Vector.zero(ti.f32, 3)
+                sun = self._pass_options[None].x != 0
+                points = self._pass_options[None].w != 0
             if ti.static(self._directional):
-                visibility = self._light_transmittance(voxel_center, self._light_direction[None])
-                light += self._light_color[None] * visibility
+                if sun:
+                    visibility = self._light_transmittance(voxel_center, self._light_direction[None], masked)
+                    light += self._light_color[None] * visibility
             if ti.static(self._point_lit):
-                pos = (voxel_center - self._world_center[None]) / self._volume_scale()
-                for i in range(self._lights_pos.shape[0]):
-                    offset = self._lights_pos[i] - pos
-                    distance_squared = offset.dot(offset)
-                    if distance_squared > 0.0:
-                        visibility = self._light_transmittance(voxel_center, offset.normalized())
-                        light += self._lights_intensity[i] * (visibility / distance_squared)
+                if points:
+                    scale = self._volume_scale()
+                    pos = (voxel_center - self._world_center[None]) / scale
+                    for i in range(self._lights_pos.shape[0]):
+                        if ti.static(selected):
+                            if self._pass_points[i] == 0:
+                                continue
+                        offset = self._lights_pos[i] - pos
+                        distance_squared = offset.dot(offset)
+                        if distance_squared > 0.0:
+                            visibility = self._light_transmittance(voxel_center, offset.normalized(), masked)
+                            light += self._lights_intensity[i] * (visibility / distance_squared)
         return light
 
     @ti.func
