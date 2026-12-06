@@ -362,6 +362,8 @@ Interface mode is the default (`refraction_mode="interface"`) and suits material
 
 Sparse camera rays in interface mode and caustic photons share the same voxel face normal estimator. The option `--interface-normal-neighborhood "3*3*2"` (the default) uses 18 voxels. Use `"2*2*2"` for the trilinear gradient from eight voxels, or `"5*5*4"` and `"11*11*8"` for wider smoothing with 100 and 968 voxels respectively. The Python argument is `interface_normal_neighborhood`. Material-supplied normals take precedence.
 
+**Turn off antialiasing when drawing the IOR field for interface mode.** For example, to model a piece of glass with a sharp boundary in air, use exactly two voxel IOR values, `1.0` for air and `1.5` for glass. Do not assign values between them, even at the boundary. Intermediate values can cause the renderer to treat a single boundary as several interfaces, incorrectly applying refraction and reflection multiple times.
+
 The [Fountain Example](#fountain-example) uses interface refraction for the water.
 
 ### Gradient Refraction
