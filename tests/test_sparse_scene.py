@@ -22,6 +22,24 @@ from taichi_volume_renderer.vxb_scene import build_vxb_frame, load_vxb_volume
 
 
 class SparseSceneTest(unittest.TestCase):
+    def test_point_light_shadows_stop_at_the_light(self):
+        ti.init(arch=ti.cpu)
+        self.addCleanup(ti.reset)
+        values = ti.Vector.field(4, ti.f32, shape=(1, 512))
+        values[0, 0] = [1., 1., 1., .25]
+        values[0, 64] = [1., 1., 1., .5]
+        light_distance = .625
+        light_position = (np.array([.5, .5, .5 + light_distance]) - 16.) / 32.
+        scene = SparseScene.from_gpu_bricks(
+            [(0, 0, 0)], values, point_lights_pos=[light_position],
+            point_lights_intensity=[[(light_distance / 32.)**2] * 3], light_step_length=.5,
+        )
+        expected = (1. - .25 * .5) * (1. - .5 * (light_distance - .5))
+        for behind_density in (0., .75):
+            values[0, 128] = [1., 1., 1., behind_density]
+            scene.update_light()
+            np.testing.assert_allclose(scene._light_cache[0, 0].to_numpy(), expected)
+
     def test_lighting_pass_masks_transparent_nonreceiving_material(self):
         ti.init(arch=ti.cpu)
         self.addCleanup(ti.reset)

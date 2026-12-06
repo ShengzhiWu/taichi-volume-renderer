@@ -1129,9 +1129,9 @@ class SparseScene(_OrbitScene):
         return intersect_box(origin, direction, center - half_extent, center + half_extent, 0.0, 1e30)
 
     @ti.func
-    def _refractive_shadow(self, origin, direction, end, masked: ti.template() = False):
+    def _refractive_shadow(self, origin, direction, end, masked: ti.template(), light_distance):
         blocked, t = False, 0.
-        while t <= end and not blocked:
+        while t <= end and t < light_distance and not blocked:
             next_sample = 1e30
             for entity in range(self.entity_count):
                 next_entity, brick, index, voxel, _ = self._lookup(origin, direction, t, 1e30, entity, True)
@@ -1154,20 +1154,22 @@ class SparseScene(_OrbitScene):
         return blocked
 
     @ti.func
-    def _light_transmittance(self, origin, direction, masked: ti.template() = False):
+    def _light_transmittance(self, origin, direction, masked: ti.template() = False, light_distance=1e30):
         transmittance, t = 1.0, 0.0
         _, end = self._volume_interval(origin, direction)
+        end = ti.min(end, light_distance)
         shadow_weight = 1.
         if ti.static(self._refractive_shadow_passthrough < 1.):
-            if self._refractive_shadow(origin, direction, end, masked):
+            if self._refractive_shadow(origin, direction, end, masked, light_distance):
                 # The opaque endpoint contributes zero direct light at this voxel.
                 shadow_weight *= self._refractive_shadow_passthrough
         if shadow_weight == 0.:
             transmittance = 0.
-        while t <= end and transmittance != 0.0:
+        while t <= end and t < light_distance and transmittance != 0.0:
+            remaining = light_distance - t
             sample_t = t
             if t != 0.:
-                sample_t += .5 * self._light_step
+                sample_t += .5 * ti.min(self._light_step, remaining)
             if sample_t > end:
                 break
             density, next_sample = 0.0, 1e30
@@ -1187,7 +1189,7 @@ class SparseScene(_OrbitScene):
                 next_t = step
             else:
                 next_t += ti.min(self._advance(sample_t, next_sample, step), 2**24) * step
-            transmittance *= 1.0 - density * step
+            transmittance *= 1.0 - density * ti.min(step, remaining)
             if next_t <= t:
                 break
             t = next_t
@@ -1403,7 +1405,9 @@ class SparseScene(_OrbitScene):
                         offset = self._lights_pos[i] - pos
                         distance_squared = offset.dot(offset)
                         if distance_squared > 0.0:
-                            visibility = self._light_transmittance(voxel_center, offset.normalized(), masked)
+                            distance = ti.sqrt(distance_squared)
+                            visibility = self._light_transmittance(voxel_center, offset / distance, masked,
+                                                                   distance * scale)
                             light += self._lights_intensity[i] * (visibility / distance_squared)
         return light
 
