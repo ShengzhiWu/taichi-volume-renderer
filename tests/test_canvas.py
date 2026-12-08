@@ -4,6 +4,12 @@ import taichi as ti
 
 from taichi_volume_renderer.canvas import SparseCanvas
 from taichi_volume_renderer.materials import MaterialField, MaterialTable
+from taichi_volume_renderer.noise import value_noise_3d
+
+
+@ti.func
+def stamp_texture(point, parameters: ti.template()):
+    return parameters[0] + parameters[1] * value_noise_3d(point * 2. - 1.)
 
 
 class SparseCanvasTest(unittest.TestCase):
@@ -47,6 +53,19 @@ class SparseCanvasTest(unittest.TestCase):
         indexed = canvas.to_vxb_scene(mode="indexed", max_materials=1)
         self.assertEqual(indexed.materials, ((0,), (.5,)))
         self.assertEqual(indexed.bricks[(0, 0, 0)][0][:3], (1, 1, 0))
+
+    def test_textured_stamps_extend_into_adjacent_brick_and_keep_stronger_material(self):
+        fields = [MaterialField("density", "f32"), MaterialField("color", "f32")]
+        canvas = SparseCanvas(mode="direct", fields=fields)
+        canvas.draw_stamps([[7.5, .5, .5]], .75, .75, material=(0., .25))
+        canvas.draw_stamps([[7.5, .5, .5], [7.5, .5, .5]], .75, [.5, .25], material=(0., 1.),
+                           texture=stamp_texture, texture_params=[.75, .25], texture_bound=1.)
+        bricks = canvas.to_vxb_scene().bricks
+        self.assertEqual(bricks[(0, 0, 0)][0][7], (.75, .25))
+        density, color = bricks[(0, 0, 0)][1][0]
+        self.assertGreater(density, 0.)
+        self.assertLess(density, .5)
+        self.assertEqual(color, 1.)
 
     def test_indexed_export_to_direct_uses_zero_for_air(self):
         table = MaterialTable([MaterialField("density", "f32")], [(4.,), (.5,)])

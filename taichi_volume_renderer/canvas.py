@@ -640,7 +640,9 @@ def _coverage(segments: ti.template(), links: ti.template(), start, stop, point,
 def _paint(field: ti.template(), jobs: ti.types.ndarray(dtype=ti.i32, ndim=2),
            material: ti.types.ndarray(ndim=1), data: ti.types.ndarray(), links: ti.types.ndarray(dtype=ti.i32, ndim=1),
            low: ti.types.vector(3, ti.i32), high: ti.types.vector(3, ti.i32),
-           indexed: ti.template(), operation: ti.template(), soft: ti.template()):
+           indexed: ti.template(), operation: ti.template(), soft: ti.template(),
+           textured: ti.template(), texture: ti.template(), texture_params: ti.types.ndarray(dtype=ti.f32, ndim=1),
+           inverse_falloff: ti.f32):
     for j, slot in ti.ndrange(jobs.shape[0], field.shape[1]):
         previous = jobs[j, 0]
         value = field[ti.max(previous, 0), slot]
@@ -650,7 +652,25 @@ def _paint(field: ti.template(), jobs: ti.types.ndarray(dtype=ti.i32, ndim=2),
             voxel = slot * (2 if ti.static(indexed) else 1) + lane
             coverage = 0.
             offset = ti.Vector.zero(ti.i32, 3)
-            if ti.static(operation == "hits"):
+            if ti.static(operation == "stamps"):
+                xyz = ti.Vector([jobs[j, 2], jobs[j, 3], jobs[j, 4]])
+                xyz += ti.Vector([voxel & 7, (voxel >> 3) & 7, voxel >> 6])
+                point = ti.cast(xyz, ti.f32) + .5
+                perturbation = 0.
+                if ti.static(textured):
+                    perturbation = texture(point, texture_params)
+                density = value[soft]
+                for index in range(jobs[j, 5], jobs[j, 6]):
+                    stamp = links[index]
+                    center = ti.Vector([data[stamp, 0], data[stamp, 1], data[stamp, 2]])
+                    edge = 1. - (point - center).norm() * data[stamp, 3] + perturbation
+                    opacity = ti.min(1., ti.max(0., edge * inverse_falloff))
+                    density = ti.max(density, data[stamp, 4] * opacity)
+                if density > value[soft]:
+                    for c in ti.static(range(field.n)):
+                        value[c] = material[c]
+                    value[soft] = density
+            elif ti.static(operation == "hits"):
                 coverage = ti.cast(data[jobs[j, 2], voxel] <= jobs[j, 3], ti.f32)
             else:
                 xyz = ti.Vector([jobs[j, 2], jobs[j, 3], jobs[j, 4]])
@@ -853,7 +873,7 @@ class SparseCanvas:
         return {**changes, **dict(zip(raw, rows))}
 
     def _paint_rows(self, specs, material, operation, *, data=None, links=None, low=(0, 0, 0), high=(0, 0, 0), soft=-1,
-                    keep_empty=False):
+                    keep_empty=False, texture=None, texture_params=None, inverse_falloff=1.):
         if not specs:
             return ()
         rows = self._store.reserve(len(specs))
@@ -863,7 +883,8 @@ class SparseCanvas:
         jobs = np.asarray([(old.row if old else -1, *rest) for old, *rest in jobs], dtype=np.int32)
         empty = np.zeros(1, np.int32)
         _paint(self._store.field, jobs, self._pack(material), data if data is not None else empty,
-               links if links is not None else empty, low, high, indexed, operation, soft)
+               links if links is not None else empty, low, high, indexed, operation, soft, texture is not None, texture,
+               texture_params if texture_params is not None else np.zeros(1, np.float32), inverse_falloff)
         if not keep_empty:
             ids = np.asarray([row.row for row in rows], dtype=np.int32)
             flags = np.empty(len(rows), np.int32)
@@ -977,13 +998,62 @@ class SparseCanvas:
             high = np.floor((np.maximum(a, b) + r) / 8).astype(int)
             for coord in product(*(range(x, y + 1) for x, y in zip(low, high))):
                 cells.setdefault(coord, []).append(i)
+        self._paint_linked_bricks(cells, value, "line", segments, soft=density if antialias else -1)
+
+    def draw_stamps(self, centers, radii, densities, *, material, texture=None, texture_params=(),
+                    texture_bound=0., falloff=1.):
+        """Paint soft spheres on a direct f32 canvas with a density channel.
+
+        Radii and peak densities are scalars or one value per XYZ center. The density
+        entry in material is replaced by the stamp's density wherever the stamp wins.
+        Their density is peak * clamp((1 - distance/radius + texture)/falloff, 0, 1).
+
+        The optional @ti.func texture receives the voxel center and a 1D f32
+        parameter array annotated as ti.template(). Supply its output upper bound as
+        texture_bound so the canvas includes bricks outside the nominal sphere when needed.
+        """
+        self._require_active()
+        density = next((i for i, field in enumerate(self.fields) if field.name == "density"), -1)
+        if density < 0 or self._store.dtype != np.float32:
+            raise ValueError("Stamps require direct f32 fields including density")
+        value = self._paint_value(material)
+        centers = np.asarray(centers, dtype=np.float32)
+        if centers.ndim != 2 or centers.shape[1] != 3:
+            raise ValueError("Expected an N by 3 array of XYZ centers")
+        radii, densities = (np.broadcast_to(np.asarray(values, dtype=np.float32), (len(centers),))
+                            for values in (radii, densities))
+        if (not np.isfinite(centers).all() or not np.isfinite(radii).all() or not np.isfinite(densities).all()
+                or np.any(radii <= 0) or np.any(densities < 0)):
+            raise ValueError("Expected finite centers, positive radii, and nonnegative densities")
+        if not np.isfinite(texture_bound) or not np.isfinite(falloff) or falloff <= 0:
+            raise ValueError("Expected a finite texture bound and positive finite falloff")
+        params = np.asarray(texture_params, dtype=np.float32)
+        if params.ndim != 1 or not np.isfinite(params).all():
+            raise ValueError("Expected a 1D array of finite texture parameters")
+        params = np.ascontiguousarray(params) if params.size else None
+        reach_factor = 1. + max(0., float(texture_bound)) if texture is not None else 1.
+        cells = {}
+        for i, (center, radius) in enumerate(zip(centers.astype(np.float64), radii)):
+            reach = float(radius) * reach_factor
+            low = np.floor((center - reach) / 8).astype(int)
+            high = np.floor((center + reach) / 8).astype(int)
+            candidates = np.asarray(list(product(*(range(a, b + 1) for a, b in zip(low, high)))))
+            corners = candidates * 8
+            offset = center - np.clip(center, corners, corners + 8)
+            for coord in map(tuple, candidates[np.sum(offset * offset, axis=1) <= reach**2]):
+                cells.setdefault(coord, []).append(i)
+        stamps = np.column_stack((centers, 1. / radii, densities))
+        self._paint_linked_bricks(cells, value, "stamps", stamps, soft=density, texture=texture,
+                                  texture_params=params, inverse_falloff=1. / falloff)
+
+    def _paint_linked_bricks(self, cells, material, operation, data, **options):
         specs, links = [], []
         for coord, indices in cells.items():
             args = (*(axis * 8 for axis in coord), len(links), len(links) + len(indices))
             specs.append((*self._leaf_slot(*coord), args))
             links.extend(indices)
-        rows = self._paint_rows(specs, np.atleast_1d(value), "line", data=segments,
-                                links=np.asarray(links, np.int32), soft=density if antialias else -1)
+        rows = self._paint_rows(specs, np.atleast_1d(material), operation, data=data,
+                                links=np.asarray(links, np.int32), **options)
         self._replace(specs, rows)
 
     def _replace(self, specs, rows):

@@ -245,6 +245,22 @@ smoke.paint_values((0, 0, 0), [[[(0.1,), (0.3,)]]])  # Replace two neighboring v
 smoke.draw_segments([(1, 1, 1, 12, 9, 5, 2)], material=(0.3,), antialias=True)
 ```
 
+Use `draw_stamps` on a direct `f32` canvas with a `density` channel to paint soft spheres. Radius and peak density can be shared scalars or one value per center. By default, density compositing at each voxel takes the maximum of the existing density and all stamp contributions. Overlapping stamps do not accumulate density. The material with the highest density wins, and the existing material stays on ties. A texture can extend the edge of the sphere, so give `texture_bound` an upper bound on the texture's output in the same call.
+
+To paint a continuous curve, sample points at fixed intervals along its arc length and pass them to `draw_stamps` as stamp centers. A spacing of **3 voxels** is a good starting point. Use closer spacing for small stamps if the stroke shows gaps.
+
+```python
+from taichi_volume_renderer.noise import value_noise_3d
+
+@ti.func
+def stamp_texture(point, params: ti.template()):
+    scale, strength = params[0], params[1]
+    return strength * value_noise_3d(point / scale)
+
+smoke.draw_stamps([(0, 0, 0), (8, 0, 0)], 10., [0.3, 0.2], material=(0.,),
+                  texture=stamp_texture, texture_params=[4., 0.25], texture_bound=0.25)
+```
+
 Use `SparseScene.from_canvas(smoke)` or `SparseScene.iter_canvas_frames(animation)` to render using the existing Taichi voxel rows. Use `canvas.to_vxb_scene()` to export voxel values to the host.
 
 `SparseCanvas.from_file(path)` opens VXB, CXW, or VDB as editable GPU bricks. Pass `frame=` to select a VXB animation frame, or use `SparseCanvas.iter_vxb_frames(path)` to obtain editable frames in order. Use `SparseScene.from_canvas(canvas)` to render after editing. Imported positions are entity-local voxel coordinates. For a scene with multiple transformed entities, edit each canvas through `canvas.layers`. To render a file directly, use `SparseScene.from_file(path)` or `DisplayWindow.from_file(path)`.
