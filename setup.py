@@ -1,11 +1,12 @@
 import setuptools
 
-with open("README.md", "r") as fh:
+with open("README.md", encoding="utf-8") as fh:
     long_description = fh.read()
 
 setuptools.setup(
     name="taichi-volume-renderer",
-    version="1.6.0",
+    version="1.7.0",
+    python_requires=">=3.10",
     author="Shengzhi Wu",
     author_email="e1124755@u.nus.edu",
     description="A python package for real-time GPU volume rendering based on taichi",
