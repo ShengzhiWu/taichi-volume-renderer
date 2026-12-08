@@ -9,7 +9,7 @@
 - When the user asks to add a feature, parameter, keyboard shortcut, or anything else, first check the repository for an identical or similar implementation. If one exists, tell the user where to find it, how to use it, and how it differs from the request. Avoid adding duplicates.
 - By default, do not add or retain compatibility paths for old data or old usage. If you believe a compatibility path is necessary, explain why and obtain the user's explicit approval before adding or retaining it.
 - Skip smoke tests by default.
-- For low-risk changes, skip time-consuming verification and use quick, targeted checks where useful. Run longer verification when the user explicitly requests it.
+- For any low-risk operation, skip separate verification by default. Stop when the operation result confirms completion. If completion is unclear, use the quickest targeted check that can confirm it. For example, check the destination listing after organizing files, review the edited text after changing documentation, or confirm that video assembly succeeded and produced the output. Investigate specific failures or discrepancies as needed, and perform additional verification when the user explicitly requests it.
 - When optimizing performance, benchmark the smallest complete workflow that contains every stage being optimized. Keep the workload, input, and output requirements fixed across comparisons, and exclude unrelated work from the benchmark.
 - Use placeholder paths in all command examples in the repository. Omit actual filenames of local test scenes.
 - Keep Markdown prose on one source line per paragraph. Insert line breaks only when they carry meaning, and let the Markdown renderer handle visual wrapping.
