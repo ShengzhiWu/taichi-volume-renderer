@@ -82,10 +82,10 @@ The procedural fountain in `examples/fountain` generates carved limestone, water
 
 ![Procedural limestone fountain rendered with the default settings](images/fountain.jpg)
 
-From a source checkout, install the project and Numba, then open the fountain.
+From a source checkout, install the project, then open the fountain.
 
 ```bash
-python -m pip install -e . numba
+python -m pip install -e .
 python -m examples.fountain
 ```
 

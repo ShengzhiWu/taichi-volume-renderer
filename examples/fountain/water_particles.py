@@ -1,7 +1,6 @@
 """Trace fountain particles through the stone and water voxels."""
 
 import numpy as np
-from numba import njit
 
 
 GRAVITY = 155.
@@ -10,14 +9,12 @@ STANDING_WATER = 2
 DRAIN_OFFSET = 8.15
 
 
-@njit
 def mark(cells, ix, iy, iz, color):
     current = cells[ix, iy, iz]
     if current == 0 or current >= 3:
         cells[ix, iy, iz] = max(current, color)
 
 
-@njit
 def trace(cells, starts, velocities, colors, from_liquid, duration, scale, packet_phases=None):
     """Visit each voxel crossed in each integration step, in boundary order."""
     hits = np.empty((len(starts), 6), dtype=np.float32)
@@ -25,10 +22,11 @@ def trace(cells, starts, velocities, colors, from_liquid, duration, scale, packe
     valid = 0
     offset = cells.shape[0] // 2
     for i in range(len(starts)):
-        x, y, z = starts[i]
+        # Keep trajectory arithmetic in double precision with float32 inputs.
+        x, y, z = map(float, starts[i])
         x += offset
         z += offset
-        vx, vy, vz = velocities[i]
+        vx, vy, vz = map(float, velocities[i])
         ix, iy, iz = int(np.floor(x)), int(np.floor(y)), int(np.floor(z))
         if not (0 <= ix < cells.shape[0] and 0 <= iy < cells.shape[1] and 0 <= iz < cells.shape[2]):
             continue
@@ -44,7 +42,7 @@ def trace(cells, starts, velocities, colors, from_liquid, duration, scale, packe
         elapsed = 0.
         packet_phase = -1.
         if packet_phases is not None:
-            packet_phase = packet_phases[i]
+            packet_phase = float(packet_phases[i])
         collided = False
         while elapsed < duration and not collided:
             dt = min(.008, .36 / max(1., abs(vx), abs(vy), abs(vz)))
@@ -104,7 +102,6 @@ def trace(cells, starts, velocities, colors, from_liquid, duration, scale, packe
     return kinds, hits, valid
 
 
-@njit
 def spread_on_surface(cells, hits, headings, lengths, phases):
     """Follow the waterline with thin, broken foam streaks after an impact."""
     count = 0
