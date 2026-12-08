@@ -26,11 +26,13 @@
 - Write commit subjects as `<type>: <summary>`. Use a lowercase type that matches the change, such as `feat`, `docs`, `perf`, `chore`, or `fix`.
 - Whenever the user asks for a commit, include any current changes to `AGENTS.md` in that same commit.
 - Use the project defaults unless the user requests a different value or there is a concrete reason to override a default. State the reason when you choose an override.
+- Save output images as JPEG at 80% quality by default unless the user requests a different format or quality.
 - Use the most straightforward implementation for every change. If a requested change needs a more complex design, explain the design and why the straightforward approach is insufficient, then obtain the user's explicit confirmation before implementing it.
 - Fix renderer defects in the renderer. Keep the original scene data and settings as the reference when diagnosing or verifying a renderer fix. Do not change geometry, materials, lighting, or other scene inputs to conceal a renderer defect.
 - When transferring a generated scene through files, keep all scene data required by the renderer in one scene file. Do not supplement that file through sidecar files, imported scene-generation code, or other channels. The renderer may also consume a generated scene directly from memory, including GPU-resident data, without a scene file. Rendering settings, lights, and special material attributes may be supplied directly at render time, with a combined maximum of 30 scalar values (floats, integers, or booleans). Count each component of a vector, matrix, or collection separately, and use these settings only for their stated purpose.
 
 ## Scene Design
 
+- When the user asks for random scene samples, draw each sample independently from the specified or chosen distribution. Do not use stratification, quotas, or forced parameter-space coverage unless the user explicitly requests it, because these change the sample distribution the user sees.
 - When designing any scene, use material emission only for objects that emit light in reality.
 - When designing new scenes, consider uniform bricks only for regions hidden beneath multiple layers of opaque voxels or for large smoke volumes where lighting is expected to vary gradually.
