@@ -167,34 +167,42 @@ class SparseScene(_OrbitScene):
     @classmethod
     def iter_canvas_frames(cls, frames, *, saved_camera=None, caustics=True,
                            caustic_photon_density=None, **options):
-        """Reuse a scene across GPU snapshots sharing the same material schema."""
-        frames = tuple(frame._fork() for frame in frames)
-        if not frames:
+        """Consume canvases one at a time. Render each scene before advancing."""
+        scene = signature = layout = None
+        capacity = dict.fromkeys(("sectors", "nodes", "bricks", "mixed", "uniform"), 0)
+        for frame in frames:
+            current = frame._store, frame.fields, frame.material_table
+            if signature is None:
+                signature, (optics, schema) = current, cls._canvas_materials(frame, options)
+            elif current != signature:
+                raise ValueError("Canvas frames must share a material schema")
+            data = canvas_layout(frame, compact=frame._import_layout is not None)
+            if frame._store.field is None:
+                frame._store.reserve(0)  # Materialize the air row for an empty first frame.
+            pool = frame._store.field
+            next_layout = id(pool), len(data.entities), data.hierarchy.sizes, data.gpu_rows is not None
+            sizes = (len(data.sectors), len(data.hierarchy.nodes), cls._row_count(data),
+                     len(data.hierarchy.mixed_origins), len(data.uniform_bricks))
+            if next_layout != layout or any(size > limit for size, limit in zip(sizes, capacity.values())):
+                capacity = {key: max(size, 2 * limit) if size > limit else limit
+                            for size, (key, limit) in zip(sizes, capacity.items())}
+                if saved_camera is not None:
+                    data = replace(data, player_pose=renderer_pose(saved_camera))
+                view = (scene.get_camera_pose(), scene.get_vertical_field_of_view()) if scene else None
+                scene = cls._from_vxb_data(data, *optics, caustics, caustic_photon_density,
+                                           _frame_capacity=capacity, _gpu_values=pool, _gpu_schema=schema, **options)
+                if view is not None:
+                    scene.set_camera_pose(view[0])
+                    scene.set_vertical_field_of_view(view[1])
+                layout = next_layout
+            else:
+                scene._load_frame(data)
+            scene._canvas = frame
+            if scene._caustic_density is not None:
+                scene._bake_frame_caustics = scene._canvas_refraction(data)
+            yield scene
+        if scene is None:
             raise ValueError("Expected at least one canvas frame")
-        first = frames[0]
-        if any((f._store, f.fields, f.material_table) != (first._store, first.fields, first.material_table)
-               for f in frames):
-            raise ValueError("Canvas frames must share a material schema")
-        optics, schema = cls._canvas_materials(first, options)
-        if all(frame._import_layout is None and frame.brick_sizes == (32, 8) for frame in frames):
-            def counts_for(frame):
-                roots = max(1, len(frame._roots))
-                rows = max(1, sum(map(len, frame._roots.values())))
-                return roots, roots + rows, rows, rows, 0
-
-            counts = map(counts_for, frames)
-            layouts = map(canvas_layout, frames)
-        else:
-            layouts = [canvas_layout(frame, compact=True) for frame in frames]
-            counts = [(len(data.sectors), len(data.hierarchy.nodes), cls._row_count(data),
-                       len(data.hierarchy.mixed_origins), len(data.uniform_bricks)) for data in layouts]
-        if saved_camera is not None:
-            pose = renderer_pose(saved_camera)
-            layouts = (replace(data, player_pose=pose) for data in layouts)
-        capacity = dict(zip(("sectors", "nodes", "bricks", "mixed", "uniform"), map(max, zip(*counts))))
-        yield from cls._replay(((data, optics, frame) for data, frame in zip(layouts, frames)), capacity,
-                               caustics, caustic_photon_density,
-                               _gpu_values=first._store.field, _gpu_schema=schema, **options)
 
     @staticmethod
     def _row_count(data):
@@ -307,23 +315,17 @@ class SparseScene(_OrbitScene):
                     capacity[key] = max(capacity[key], size)
 
         with open_frames() as frames:
-            yield from cls._replay(((*load_frame(frame), None) for frame in frames), capacity,
-                                   caustics, caustic_photon_density, **options)
-
-    @classmethod
-    def _replay(cls, frames, capacity, caustics, photon_density, **options):
-        scene = None
-        for data, optics, canvas in frames:
-            if scene is None:
-                scene = cls._from_vxb_data(data, *optics, caustics, photon_density,
-                                           _frame_capacity=capacity, **options)
-            else:
-                scene._load_frame(data)
-            scene._canvas = canvas
-            if scene._caustic_density is not None:
-                scene._bake_frame_caustics = (scene._canvas_refraction(data) if canvas is not None
-                                              else cls._has_refractive_voxels(data, optics[1]))
-            yield scene
+            scene = None
+            for frame in frames:
+                data, optics = load_frame(frame)
+                if scene is None:
+                    scene = cls._from_vxb_data(data, *optics, caustics, caustics_photon_density,
+                                               _frame_capacity=capacity, **options)
+                else:
+                    scene._load_frame(data)
+                if scene._caustic_density is not None:
+                    scene._bake_frame_caustics = cls._has_refractive_voxels(data, optics[1])
+                yield scene
 
     def __init__(
         self, data: SparseVolumeData, background=(0.2, 0.2, 0.2), camera="overview",

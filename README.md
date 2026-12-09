@@ -181,7 +181,7 @@ The renderer uses two GPU lookup layouts.
 
 Maintaining contiguous child ranges during frequent insertions and deletions could require moving nodes and updating references. The renderer therefore prepares a lookup table from the canvas topology when rendering a scene or frame. The canvas tree and the renderer's lookup table reference the same GPU voxel rows, including when rendering an editable canvas loaded from a file.
 
-Changes to the brick topology or its GPU row references require updating the renderer's lookup tables. `iter_canvas_frames()` builds and uploads the tables for each snapshot, including snapshots with identical layouts. Rendering a static scene repeatedly reuses its tables. A field registered through `from_gpu_bricks()` also reuses its tables as voxel values change in place at fixed brick coordinates.
+Changes to the brick topology or its GPU row references require updating the renderer's lookup tables. Animation playback updates one canvas in order. `iter_canvas_frames()` consumes and indexes one frame at a time, reusing the renderer while its buffers have room. Render each frame before advancing. Rendering a static scene repeatedly reuses its tables. A field registered through `from_gpu_bricks()` also reuses its tables as voxel values change in place at fixed brick coordinates.
 
 ##### Voxel value storage
 

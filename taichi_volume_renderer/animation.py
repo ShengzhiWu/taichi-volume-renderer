@@ -23,7 +23,7 @@ class CanvasAnimation(ABC):
 
     @abstractmethod
     def iter_frames(self):
-        """Yield independent canvases in order, starting with the first frame."""
+        """Yield one canvas updated in order. Use each frame before advancing."""
 
     def __iter__(self):
         return self.iter_frames()
@@ -35,14 +35,13 @@ class CanvasAnimation(ABC):
         save_canvases(path, self, camera=camera, fps=fps, mode=mode, max_materials=max_materials)
 
     def _expand(self, frames, roots=None):
+        canvas = self._initial._fork(roots)
         if roots is None:
-            roots = self._initial._roots
-            yield self.initial
+            yield canvas
         for changes in frames:
-            changes = self._initial._upload(changes)
-            roots = self._initial._apply(roots, ((root, slot, values)
-                                               for (root, slot), values in changes.items()))
-            yield self._initial._fork(roots)
+            canvas._roots = canvas._apply(canvas._roots, ((root, slot, row) for (root, slot), row
+                                                         in canvas._upload(changes).items()))
+            yield canvas
 
 
 def _difference(before, after):

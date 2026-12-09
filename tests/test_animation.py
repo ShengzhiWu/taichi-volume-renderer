@@ -110,10 +110,9 @@ class CanvasAnimationTest(unittest.TestCase):
             with VxbStreamAnimation(canvas, path) as stream:
                 self.assertEqual(stream.mode, "direct")
                 stream.new_frame().paint_values((7, 0, 0), [[[(0.,), (.75,)]]])
-            initial, edited = list(stream)
-            self.assertEqual(initial.to_vxb_scene().bricks[(0, 0, 0)][0], ((.5,),) * 512)
-            self.assertEqual(edited.to_vxb_scene().bricks[(0, 0, 0)][0][7], (0.,))
-            self.assertEqual(edited.to_vxb_scene().bricks[(0, 0, 0)][1][0], (.75,))
+            initial, edited = [frame.to_vxb_scene().bricks[(0, 0, 0)] for frame in stream]
+            self.assertEqual(initial[0], ((.5,),) * 512)
+            self.assertEqual((edited[0][7], edited[1][0]), ((0.,), (.75,)))
             computed = ComputedAnimation(canvas)
             computed.new_frame().paint_values((7, 0, 0), [[[(0.,), (.75,)]]])
             computed_path = Path(directory) / "computed.vxb"
@@ -134,10 +133,11 @@ class CanvasAnimationTest(unittest.TestCase):
             CanvasAnimation(canvas)
         animation = IteratorAnimation.from_first_hits(canvas, (-1, 0, 0), np.array([[[2, 1]]]),
                                                       material=2, frame_count=3)
-        snapshots = list(animation)
-        initial, first, second, repeat = [frame.bricks for frame in snapshots]
-        self.assertEqual(snapshots[1].to_vxb_scene().bricks[(0, 0, 0)][0][0], 2)
-        self.assertIs(first[(-1, 0, 0)], initial[(-1, 0, 0)])
-        self.assertEqual(snapshots[2].to_vxb_scene().bricks[(-1, 0, 0)][3][7], 2)
-        self.assertIs(second, repeat)
+        initial = canvas.bricks
+        frames = iter(animation)
+        frame = next(frames)
+        self.assertIs(next(frames), frame)
+        self.assertEqual(frame.to_vxb_scene().bricks[(0, 0, 0)][0][0], 2)
+        self.assertIs(next(frames), frame)
+        self.assertEqual(frame.to_vxb_scene().bricks[(-1, 0, 0)][3][7], 2)
         self.assertIs(canvas.bricks, initial)

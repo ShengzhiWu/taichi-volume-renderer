@@ -139,9 +139,10 @@ class SparseSceneTest(unittest.TestCase):
         self.assertIs(first._store, second._store)
         self.assertEqual(first.to_vxb_scene().bricks, model.bricks)
         self.assertEqual(second.to_vxb_scene().bricks, {(1, 0, 0): 1})
-        scenes = SparseScene.iter_canvas_frames((first, second), lighting=False)
+        frames = iter((first, second))
+        scenes = SparseScene.iter_canvas_frames(frames, lighting=False)
         self.assertIs(next(scenes)._blocks, first._store.field)
-        self.assertIs(next(scenes)._blocks, second._store.field)
+        self.assertIs(next(frames), second)
 
     def test_loaded_direct_uniform_brick_blurs_in_the_same_store(self):
         ti.init(arch=ti.cpu)
@@ -162,9 +163,7 @@ class SparseSceneTest(unittest.TestCase):
                 frame = animation.new_frame()
                 frame.fill_box((0, 0, 0), (1, 1, 1), material=(.5,))
                 expected = frame.to_vxb_scene().bricks
-            initial, edited = animation
-            self.assertEqual(initial.to_vxb_scene().bricks, model.bricks)
-            self.assertEqual(edited.to_vxb_scene().bricks, expected)
+            self.assertEqual([frame.to_vxb_scene().bricks for frame in animation], [model.bricks, expected])
 
     def test_canvas_frames_borrow_gpu_values(self):
         ti.init(arch=ti.cpu)
@@ -178,9 +177,7 @@ class SparseSceneTest(unittest.TestCase):
             canvas.fill_box((0, 0, 0), (3, 4, 6), material=material)
             animation = ComputedAnimation(canvas)
             animation.new_frame().draw_lines([(0, 0, 0, 20, 3, 3, 1.5)], material=material, antialias=False)
-            frames = tuple(animation)
-            scenes = SparseScene.iter_canvas_frames(frames, lighting=False)
-            for frame, scene in zip(frames, scenes):
+            for frame, scene in zip(animation, SparseScene.iter_canvas_frames(animation, lighting=False)):
                 self.assertIs(getattr(scene, field), canvas._store.field)
                 scene.set_view("overview")
                 scene.render(pixels)
