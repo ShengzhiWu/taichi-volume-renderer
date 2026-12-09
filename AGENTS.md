@@ -35,4 +35,5 @@
 
 - When the user asks for random scene samples, draw each sample independently from the specified or chosen distribution. Do not use stratification, quotas, or forced parameter-space coverage unless the user explicitly requests it, because these change the sample distribution the user sees.
 - When designing any scene, use material emission only for objects that emit light in reality.
+- When designing scenes, omit uniform ambient light by default or keep it very weak.
 - When designing new scenes, consider uniform bricks only for regions hidden beneath multiple layers of opaque voxels or for large smoke volumes where lighting is expected to vary gradually.
