@@ -251,7 +251,7 @@ Use `fill_rotated_box(center, size, rotation, material=...)` to paint a box with
 
 Use `fill_sphere(center, radius, material=...)` to fill a sphere with the given XYZ center and radius in voxels. Antialiasing is enabled by default and requires direct `f32` fields including `density`. Set `antialias=False` to paint by voxel center, including in indexed mode.
 
-Use `fill_mesh(vertices, faces, material=...)` to paint the interior of a closed mesh by voxel center. Give XYZ vertices in voxel units and list the zero-based vertex indices of each triangular or planar polygonal face in boundary order. The odd-even fill works in direct and indexed modes and does not require consistent face winding.
+Use `fill_mesh(vertices, faces, material=...)` to paint the interior of a closed mesh by voxel center. Give XYZ vertices in voxel units and list the zero-based vertex indices of each triangular or planar polygonal face in boundary order. The odd-even fill works in direct and indexed modes and does not require consistent face winding. The [torus mesh example](examples/fill_torus_mesh.py) builds a closed mesh with NumPy, fills it on a sparse canvas, and saves a JPEG. Run it from the repository root with `python -m examples.fill_torus_mesh`.
 
 `taichi_volume_renderer.mesh.load_stl` reads binary or ASCII STL into NumPy arrays. Scale or position the vertices as needed before passing them to an existing canvas. STL coordinates are preserved as stored.
 
