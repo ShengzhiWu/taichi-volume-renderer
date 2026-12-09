@@ -177,7 +177,7 @@ class SparseSceneTest(unittest.TestCase):
         for canvas, material, field in modes:
             canvas.fill_box((0, 0, 0), (3, 4, 6), material=material)
             animation = ComputedAnimation(canvas)
-            animation.new_frame().draw_lines([(0, 0, 0, 20, 3, 3, 1.5)], material=material)
+            animation.new_frame().draw_lines([(0, 0, 0, 20, 3, 3, 1.5)], material=material, antialias=False)
             frames = tuple(animation)
             scenes = SparseScene.iter_canvas_frames(frames, lighting=False)
             for frame, scene in zip(frames, scenes):

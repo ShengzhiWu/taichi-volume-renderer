@@ -1042,8 +1042,12 @@ class SparseCanvas:
                                     data=block, low=low, high=high, keep_empty=aligned and not air)
         self._replace(specs, rows)
 
-    def draw_lines(self, segments, *, material, antialias=False):
-        """Paint round-ended segments from start XYZ, end XYZ, and radius rows."""
+    def draw_lines(self, segments, *, material, antialias=True):
+        """Paint round-ended segments from start XYZ, end XYZ, and radius rows.
+
+        Antialiasing requires direct f32 fields including density. Set
+        antialias=False to paint by voxel center, including in indexed mode.
+        """
         self._require_active()
         segments = np.ascontiguousarray(segments, dtype=np.float32)
         if segments.ndim != 2 or segments.shape[1] != 7 or not np.isfinite(segments).all() or np.any(segments[:, 6] <= 0):
