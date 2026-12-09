@@ -1213,6 +1213,27 @@ class SparseCanvas:
                                 links=np.asarray(links, np.int32), **options)
         self._replace(specs, rows)
 
+    def _require_empty_particle_canvas(self):
+        self._require_active()
+        if (self.mode != "direct" or len(self.fields) != 1 or self.fields[0].name != "density"
+                or self.fields[0].type != "f32" or self.brick_sizes != (32, 8)
+                or self._roots or self._layers):
+            raise ValueError("Particle accumulation requires an empty direct f32 density canvas")
+
+    def particle_accumulator(self, shape, *, density_from_count):
+        """Accumulate batches of GPU voxel visits, then commit them to this canvas.
+
+        Use the returned context manager to call `draw_particles(voxels)` with
+        Taichi i32 XYZ rows. Indices outside the given XYZ shape are ignored.
+        Supply a Taichi function mapping positive visit counts to positive
+        finite density. Batches allocate rows in the ordinary canvas brick pool,
+        and the canvas publishes the finished bricks when the context exits.
+        """
+        self._require_empty_particle_canvas()
+        from ._sparse_particles import ParticleAccumulator
+
+        return ParticleAccumulator(self, shape, density_from_count)
+
     def _replace(self, specs, rows):
         updates = [(root, slot, row) for (root, slot, _), row in zip(specs, rows)]
         self._roots = self._apply(self._roots, updates)
