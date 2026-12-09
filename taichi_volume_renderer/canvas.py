@@ -1042,7 +1042,7 @@ class SparseCanvas:
                                     data=block, low=low, high=high, keep_empty=aligned and not air)
         self._replace(specs, rows)
 
-    def draw_segments(self, segments, *, material, antialias=False):
+    def draw_lines(self, segments, *, material, antialias=False):
         """Paint round-ended segments from start XYZ, end XYZ, and radius rows."""
         self._require_active()
         segments = np.ascontiguousarray(segments, dtype=np.float32)

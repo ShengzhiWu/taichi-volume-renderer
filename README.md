@@ -242,8 +242,10 @@ from taichi_volume_renderer.canvas import SparseCanvas
 smoke = SparseCanvas(mode="direct", fields=fields)
 smoke.fill_box((0, 0, 0), (8, 8, 8), material=(0.2,))  # Write density directly
 smoke.paint_values((0, 0, 0), [[[(0.1,), (0.3,)]]])  # Replace two neighboring voxels with a ZYXC patch
-smoke.draw_segments([(1, 1, 1, 12, 9, 5, 2)], material=(0.3,), antialias=True)
+smoke.draw_lines([(1, 1, 1, 12, 9, 5, 2)], material=(0.3,), antialias=True)
 ```
+
+Each row passed to `draw_lines` gives the start XYZ, end XYZ, and radius of a round-ended line.
 
 Use `fill_rotated_box(center, size, rotation, material=...)` to paint a box with an XYZ center and local side lengths in voxel units. The 3×3 rotation matrix maps local axes to world axes. Antialiasing is enabled by default and requires direct `f32` fields including `density`. Set `antialias=False` to paint by voxel center, including in indexed mode.
 
