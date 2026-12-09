@@ -33,6 +33,7 @@
 
 ## Scene Design
 
+- Use sparse scenes by default for new scenes. Make an exception when there is a specific reason or the user requests one.
 - When the user asks for random scene samples, draw each sample independently from the specified or chosen distribution. Do not use stratification, quotas, or forced parameter-space coverage unless the user explicitly requests it, because these change the sample distribution the user sees.
 - When designing any scene, use material emission only for objects that emit light in reality.
 - When designing scenes, omit uniform ambient light by default or keep it very weak.
