@@ -249,6 +249,8 @@ Each row passed to `draw_lines` gives the start XYZ, end XYZ, and radius of a ro
 
 Use `fill_rotated_box(center, size, rotation, material=...)` to paint a box with an XYZ center and local side lengths in voxel units. The 3×3 rotation matrix maps local axes to world axes. Antialiasing is enabled by default and requires direct `f32` fields including `density`. Set `antialias=False` to paint by voxel center, including in indexed mode.
 
+Use `fill_sphere(center, radius, material=...)` to fill a sphere with the given XYZ center and radius in voxels. Antialiasing is enabled by default and requires direct `f32` fields including `density`. Set `antialias=False` to paint by voxel center, including in indexed mode.
+
 Use `draw_stamps` on a direct `f32` canvas with a `density` channel to paint soft spheres. Radius and peak density can be shared scalars or one value per center. By default, density compositing at each voxel takes the maximum of the existing density and all stamp contributions. Overlapping stamps do not accumulate density. The material with the highest density wins, and the existing material stays on ties. A texture can extend the edge of the sphere, so give `texture_bound` an upper bound on the texture's output in the same call.
 
 To paint a continuous curve, sample points at fixed intervals along its arc length and pass them to `draw_stamps` as stamp centers. A spacing of **3 voxels** is a good starting point. Use closer spacing for small stamps if the stroke shows gaps.

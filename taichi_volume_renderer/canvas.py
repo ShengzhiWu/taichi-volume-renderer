@@ -1042,6 +1042,19 @@ class SparseCanvas:
                                     data=block, low=low, high=high, keep_empty=aligned and not air)
         self._replace(specs, rows)
 
+    def fill_sphere(self, center, radius, *, material, antialias=True):
+        """Paint a solid sphere with an XYZ center and radius in voxels.
+
+        Antialiasing requires direct f32 fields including density. Set
+        antialias=False to paint by voxel center, including in indexed mode.
+        """
+        center = np.asarray(center, dtype=np.float32)
+        radius = np.asarray(radius, dtype=np.float32)
+        if center.shape != (3,) or radius.ndim != 0:
+            raise ValueError("Expected an XYZ center and a scalar radius")
+        # A round-ended line with coincident endpoints is a sphere.
+        self.draw_lines([(*center, *center, radius.item())], material=material, antialias=antialias)
+
     def draw_lines(self, segments, *, material, antialias=True):
         """Paint round-ended segments from start XYZ, end XYZ, and radius rows.
 

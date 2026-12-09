@@ -63,6 +63,17 @@ class SparseCanvasTest(unittest.TestCase):
         canvas.fill_rotated_box((1.5, .5, .5), (1, 2, 1), rotation, material=1, antialias=False)
         self.assertEqual(canvas.to_vxb_scene().bricks[(0, 0, 0)][0][:4], (0, 1, 1, 0))
 
+    def test_fill_sphere_antialiases_across_a_brick_boundary_by_default(self):
+        canvas = SparseCanvas(mode="direct", fields=[MaterialField("density", "f32")])
+        canvas.fill_sphere((7.5, .5, .5), 1, material=(.5,))
+        bricks = canvas.to_vxb_scene().bricks[(0, 0, 0)]
+        self.assertEqual(bricks[0][7], (.5,))
+        self.assertAlmostEqual(bricks[1][0][0], .5 * 128 / 255)
+        self.assertEqual(bricks[1][1], (0.,))
+
+        canvas.fill_sphere((7.5, .5, .5), 1, material=(.5,), antialias=False)
+        self.assertEqual(canvas.to_vxb_scene().bricks[(0, 0, 0)][1][0], (.5,))
+
     def test_direct_export_clusters_non_air_rows(self):
         canvas = SparseCanvas(mode="direct", fields=[MaterialField("density", "f32")])
         canvas.paint_values((0, 0, 0), [[[(.25,), (.75,)]]])
