@@ -679,6 +679,9 @@ def _paint(field: ti.template(), jobs: ti.types.ndarray(dtype=ti.i32, ndim=2),
                     coverage = _coverage(data, links, jobs[j, 5], jobs[j, 6], ti.cast(xyz, ti.f32) + .5, soft >= 0)
                 elif ti.static(operation == "rotated_box"):
                     coverage = _box_coverage(data, ti.cast(xyz, ti.f32) + .5, soft >= 0)
+                elif ti.static(operation == "mesh"):
+                    if (xyz >= low).all() and (xyz < high).all():
+                        coverage = _mesh_coverage(data, ti.cast(xyz - low, ti.f32) + .5)
                 else:
                     offset = xyz - low
                     coverage = ti.cast((xyz >= low).all() and (xyz < high).all(), ti.f32)
@@ -713,6 +716,37 @@ def _box_coverage(box: ti.template(), point, antialias: ti.template()):
         else:
             coverage *= ti.cast(-half_size <= local and local < half_size, ti.f32)
     return coverage
+
+
+@ti.func
+def _mesh_edge(a, b, point):
+    # Evaluate a shared edge in the same direction in both triangles.
+    forward = a.y < b.y or (a.y == b.y and a.x > b.x)
+    start, end = a, b
+    if not forward:
+        start, end = b, a
+    dx, dy = end.x - start.x, end.y - start.y
+    edge = dx * (point.y - start.y) - dy * (point.x - start.x)
+    if not forward:
+        edge = -edge
+    return edge, edge > 0. or (edge == 0. and forward)
+
+
+@ti.func
+def _mesh_coverage(triangles: ti.template(), point):
+    inside = 0
+    for i in range(triangles.shape[0]):
+        a = ti.Vector([triangles[i, 0, 0], triangles[i, 0, 1], triangles[i, 0, 2]])
+        b = ti.Vector([triangles[i, 1, 0], triangles[i, 1, 1], triangles[i, 1, 2]])
+        c = ti.Vector([triangles[i, 2, 0], triangles[i, 2, 1], triangles[i, 2, 2]])
+        wa, hit_a = _mesh_edge(b, c, point)
+        wb, hit_b = _mesh_edge(c, a, point)
+        wc, hit_c = _mesh_edge(a, b, point)
+        if hit_a and hit_b and hit_c:
+            # The edge values are barycentric weights scaled by twice the projected area.
+            if wa * (a.z - point.z) + wb * (b.z - point.z) + wc * (c.z - point.z) > 0.:
+                inside ^= 1
+    return ti.cast(inside, ti.f32)
 
 
 @ti.kernel
@@ -1009,6 +1043,51 @@ class SparseCanvas:
         box = np.asarray([center, half_size, *rotation.T], dtype=np.float32)
         rows = self._paint_rows(specs, np.atleast_1d(value), "rotated_box", data=box,
                                 soft=density if antialias else -1)
+        self._replace(specs, rows)
+
+    def fill_mesh(self, vertices, faces, *, material):
+        """Fill voxel centers inside a closed mesh in XYZ voxel coordinates.
+
+        Faces are triangles or planar polygons specified by zero-based vertex
+        indices in boundary order. The fill uses the odd-even rule, so face
+        winding does not affect the result.
+        """
+        self._require_active()
+        vertices = np.asarray(vertices, dtype=np.float64)
+        if vertices.ndim != 2 or vertices.shape[1] != 3 or not np.isfinite(vertices).all():
+            raise ValueError("Expected an N by 3 array of finite XYZ vertices")
+        value = self._paint_value(material)
+        indices = []
+        for face in faces:
+            face = np.asarray(face)
+            if (face.ndim != 1 or len(face) < 3 or face.dtype.kind not in "iu"
+                    or np.any(face < 0) or np.any(face >= len(vertices))):
+                raise ValueError("Expected faces with at least three valid vertex indices")
+            # In a planar face, overlapping fan triangles cancel in the odd-even rule.
+            indices.extend((face[0], face[i], face[i + 1]) for i in range(1, len(face) - 1))
+        if not indices:
+            return
+        triangles = vertices[np.asarray(indices, dtype=np.intp)]
+        low = np.ceil(triangles.min(axis=(0, 1)) - .5)
+        high = np.floor(triangles.max(axis=(0, 1)) - .5) + 1
+        limits = np.iinfo(np.int32)
+        if np.any(low < limits.min) or np.any(high > limits.max) or np.any(high - low > limits.max):
+            raise ValueError("Mesh bounds exceed the signed voxel coordinate range")
+        if np.any(high <= low):
+            return
+        low, high = low.astype(int), high.astype(int)
+        triangles = (triangles - low).astype(np.float32)
+        ab = triangles[:, 1, :2] - triangles[:, 0, :2]
+        ac = triangles[:, 2, :2] - triangles[:, 0, :2]
+        area = ab[:, 0] * ac[:, 1] - ab[:, 1] * ac[:, 0]
+        # Faces parallel to the +Z ray do not cross it. Orient the projected
+        # triangles consistently so shared edges use a half-open test.
+        triangles[area < 0] = triangles[area < 0][:, (0, 2, 1)]
+        triangles = triangles[area != 0]
+        if not len(triangles):
+            return
+        specs = self._box_specs(low, high)
+        rows = self._paint_rows(specs, np.atleast_1d(value), "mesh", data=triangles, low=low, high=high)
         self._replace(specs, rows)
 
     def paint_values(self, origin, values):

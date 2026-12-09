@@ -74,6 +74,32 @@ class SparseCanvasTest(unittest.TestCase):
         canvas.fill_sphere((7.5, .5, .5), 1, material=(.5,), antialias=False)
         self.assertEqual(canvas.to_vxb_scene().bricks[(0, 0, 0)][1][0], (.5,))
 
+    def test_fill_mesh_matches_box_fills_for_a_concave_prism(self):
+        outline = [(0, -1), (2, -1), (2, 2), (-2, 2), (-2, 0), (0, 0)]
+        vertices = [(x, y, z) for z in (-1, 2) for x, y in outline]
+        count = len(outline)
+        faces = [list(range(count)), list(range(count, 2 * count))]
+        for i in range(count):
+            j = (i + 1) % count
+            faces.append((i, j, j + count, i + count))
+
+        fields = [MaterialField("density", "f32")]
+        expected = SparseCanvas(mode="direct", fields=fields)
+        expected.fill_box((-2, 0, -1), (4, 2, 3), material=(.5,))
+        expected.fill_box((0, -1, -1), (2, 1, 3), material=(.5,))
+        canvas = SparseCanvas(mode="direct", fields=fields)
+        canvas.fill_mesh(vertices, faces, material=(.5,))
+        self.assertEqual(canvas.to_vxb_scene().bricks, expected.to_vxb_scene().bricks)
+
+    def test_fill_mesh_paints_only_interior_voxels_of_indexed_tetrahedron(self):
+        table = MaterialTable([MaterialField("density", "f32")], [(0.,), (.5,)])
+        canvas = SparseCanvas(mode="indexed", material_table=table)
+        vertices = [(0, 0, 0), (3, 0, 0), (0, 3, 0), (0, 0, 3)]
+        faces = [(0, 1, 2), (0, 1, 3), (1, 2, 3), (2, 3, 0)]
+        canvas.fill_mesh(vertices, faces, material=1)
+        leaf = canvas.to_vxb_scene().bricks[(0, 0, 0)][0]
+        self.assertEqual([i for i, material in enumerate(leaf) if material], [0, 1, 8, 64])
+
     def test_direct_export_clusters_non_air_rows(self):
         canvas = SparseCanvas(mode="direct", fields=[MaterialField("density", "f32")])
         canvas.paint_values((0, 0, 0), [[[(.25,), (.75,)]]])
