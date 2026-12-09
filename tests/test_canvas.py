@@ -47,6 +47,22 @@ class SparseCanvasTest(unittest.TestCase):
         leaf = indexed.bricks[(-1, 0, 0)][3]
         self.assertEqual(indexed.materials[leaf[7]], (.25, 2, False))
 
+    def test_rotated_box_antialiases_density_across_brick_boundaries(self):
+        canvas = SparseCanvas(mode="direct", fields=[MaterialField("density", "f32")])
+        rotation = ((0, -1, 0), (1, 0, 0), (0, 0, 1))
+        canvas.fill_rotated_box((8, .5, .5), (1, 1.5, 1), rotation, material=(.5,))
+        bricks = canvas.to_vxb_scene().bricks
+        self.assertEqual(bricks[(0, 0, 0)][0][7], (.375,))
+        self.assertEqual(bricks[(0, 0, 0)][1][0], (.375,))
+        self.assertEqual(bricks[(0, 0, 0)][1][1], (0.,))
+
+    def test_rotated_box_without_antialiasing_paints_material_indices(self):
+        table = MaterialTable([MaterialField("density", "f32")], [(0.,), (.5,)])
+        canvas = SparseCanvas(mode="indexed", material_table=table)
+        rotation = ((0, -1, 0), (1, 0, 0), (0, 0, 1))
+        canvas.fill_rotated_box((1.5, .5, .5), (1, 2, 1), rotation, material=1, antialias=False)
+        self.assertEqual(canvas.to_vxb_scene().bricks[(0, 0, 0)][0][:4], (0, 1, 1, 0))
+
     def test_direct_export_clusters_non_air_rows(self):
         canvas = SparseCanvas(mode="direct", fields=[MaterialField("density", "f32")])
         canvas.paint_values((0, 0, 0), [[[(.25,), (.75,)]]])

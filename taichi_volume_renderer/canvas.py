@@ -677,6 +677,8 @@ def _paint(field: ti.template(), jobs: ti.types.ndarray(dtype=ti.i32, ndim=2),
                 xyz += ti.Vector([voxel & 7, (voxel >> 3) & 7, voxel >> 6])
                 if ti.static(operation == "line"):
                     coverage = _coverage(data, links, jobs[j, 5], jobs[j, 6], ti.cast(xyz, ti.f32) + .5, soft >= 0)
+                elif ti.static(operation == "rotated_box"):
+                    coverage = _box_coverage(data, ti.cast(xyz, ti.f32) + .5, soft >= 0)
                 else:
                     offset = xyz - low
                     coverage = ti.cast((xyz >= low).all() and (xyz < high).all(), ti.f32)
@@ -693,6 +695,24 @@ def _paint(field: ti.template(), jobs: ti.types.ndarray(dtype=ti.i32, ndim=2),
                     if ti.static(soft >= 0):
                         value[soft] = material[soft] * coverage
         field[jobs[j, 1], slot] = value
+
+
+@ti.func
+def _box_coverage(box: ti.template(), point, antialias: ti.template()):
+    center = ti.Vector([box[0, 0], box[0, 1], box[0, 2]])
+    coverage = 1.
+    for i in ti.static(range(3)):
+        axis = ti.Vector([box[2 + i, 0], box[2 + i, 1], box[2 + i, 2]])
+        local = axis.dot(point - center)
+        half_size = box[1, i]
+        if ti.static(antialias):
+            # Multiply the overlap fractions of the three projected voxel intervals.
+            radius = .5 * ti.abs(axis).sum()
+            overlap = ti.min(local + radius, half_size) - ti.max(local - radius, -half_size)
+            coverage *= ti.min(1., ti.max(0., overlap / (2. * radius)))
+        else:
+            coverage *= ti.cast(-half_size <= local and local < half_size, ti.f32)
+    return coverage
 
 
 @ti.kernel
@@ -953,6 +973,44 @@ class SparseCanvas:
         low, high = (np.ceil(point - .5).astype(int) for point in (start, start + size))
         self._paint_box(low, high, value)
 
+    def fill_rotated_box(self, center, size, rotation, *, material, antialias=True):
+        """Paint a box whose 3×3 rotation maps local XYZ axes to world axes.
+
+        Size is given along the local axes in voxel units. Antialiasing scales
+        the painted density by approximate voxel coverage and requires direct
+        f32 fields including density. Disable it to paint by voxel center.
+        """
+        self._require_active()
+        center, size, rotation = (np.asarray(arg, dtype=float) for arg in (center, size, rotation))
+        if (center.shape != (3,) or size.shape != (3,) or not np.isfinite([center, size]).all()
+                or np.any(size <= 0)):
+            raise ValueError("Expected a finite XYZ center and positive box dimensions")
+        if (rotation.shape != (3, 3) or not np.isfinite(rotation).all()
+                or not np.allclose(rotation.T @ rotation, np.eye(3), atol=1e-6)
+                or np.linalg.det(rotation) <= 0):
+            raise ValueError("Expected a proper 3 by 3 rotation matrix")
+        density = next((i for i, field in enumerate(self.fields) if field.name == "density"), -1)
+        if antialias and (density < 0 or self._store.dtype != np.float32):
+            raise ValueError("Antialiasing requires direct f32 fields including density")
+
+        value = self._paint_value(material)
+        half_size = .5 * size
+        # Soft coverage extends the box along each local axis by the voxel's projected radius.
+        local_extent = half_size + (.5 * np.abs(rotation).sum(axis=0) if antialias else 0.)
+        extent = np.abs(rotation) @ local_extent
+        low = np.ceil(center - extent - .5)
+        high = np.floor(center + extent - .5) + 1
+        limits = np.iinfo(np.int32)
+        if not np.isfinite([low, high]).all() or np.any(low < limits.min) or np.any(high > limits.max):
+            raise ValueError("Box bounds exceed the signed voxel coordinate range")
+        if np.any(high <= low):
+            return
+        specs = self._box_specs(low.astype(int), high.astype(int))
+        box = np.asarray([center, half_size, *rotation.T], dtype=np.float32)
+        rows = self._paint_rows(specs, np.atleast_1d(value), "rotated_box", data=box,
+                                soft=density if antialias else -1)
+        self._replace(specs, rows)
+
     def paint_values(self, origin, values):
         """Replace a ZYXC region with direct channel values, in field order."""
         self._require_active()
@@ -966,11 +1024,14 @@ class SparseCanvas:
         block = self._pack(rows).reshape(values.shape)
         self._paint_box(origin, origin + values.shape[2::-1], None, block)
 
+    def _box_specs(self, low, high):
+        coords = product(*(range(a // 8, (b + 7) // 8) for a, b in zip(low, high)))
+        return [(*self._leaf_slot(*coord), tuple(axis * 8 for axis in coord)) for coord in coords]
+
     def _paint_box(self, low, high, material, block=None):
         if np.any(high <= low):
             return
-        coords = product(*(range(a // 8, (b + 7) // 8) for a, b in zip(low, high)))
-        specs = [(*self._leaf_slot(*coord), tuple(axis * 8 for axis in coord)) for coord in coords]
+        specs = self._box_specs(low, high)
         aligned = block is None and not np.any(low % 8) and not np.any(high % 8)
         air = material == self._air
         if aligned and air:

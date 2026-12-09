@@ -19,21 +19,6 @@ from taichi_volume_renderer.sparse_scene import SparseScene
 INTERIOR_SIZE = (559.2, 556.0, 548.8)
 
 
-def fill_rotated_block(canvas, depth, width, wall, center, size, height, angle, material):
-    """Fill contiguous voxel runs in a square footprint rotated about Z."""
-    cx, cy = center[0] * depth, center[1] * width
-    half_width = size * depth / 2
-    c, s = cos(radians(angle)), sin(radians(angle))
-    y = np.arange(width) + .5 - cy
-    for x in range(depth):
-        dx = x + .5 - cx
-        inside = (np.abs(c * dx + s * y) < half_width) & (np.abs(-s * dx + c * y) < half_width)
-        run = np.flatnonzero(inside)
-        if run.size:
-            canvas.fill_box((x + wall, run[0] + wall, wall),
-                            (1, run.size, round(height * depth)), material=material)
-
-
 def draw_cornell_box(interior, wall):
     fields = [MaterialField(name, "f32") for name in ("r", "g", "b", "density")]
     canvas = SparseCanvas(mode="direct", fields=fields)
@@ -50,8 +35,12 @@ def draw_cornell_box(interior, wall):
     canvas.fill_box((wall, 0, wall), (depth, wall, height), material=red)
     canvas.fill_box((wall, width + wall, wall), (depth, wall, height), material=green)
 
-    fill_rotated_block(canvas, depth, width, wall, (.39, .30), .29, .55, 17, white)
-    fill_rotated_block(canvas, depth, width, wall, (.65, .69), .30, .28, -19, white)
+    for x, y, side, block_height, angle in ((.39, .30, .29, .55, 17), (.65, .69, .30, .28, -19)):
+        c, s = cos(radians(angle)), sin(radians(angle))
+        rotation = ((c, -s, 0), (s, c, 0), (0, 0, 1))
+        size = (side * depth, side * depth, round(block_height * depth))
+        center = (wall + x * depth, wall + y * width, wall + size[2] / 2)
+        canvas.fill_rotated_box(center, size, rotation, material=white)
 
     panel_x, panel_y = round(.36 * depth), round(.36 * width)
     panel_thickness = max(1, round(.02 * depth))
