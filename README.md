@@ -253,14 +253,17 @@ Use `fill_sphere(center, radius, material=...)` to fill a sphere with the given 
 
 Use `fill_mesh(vertices, faces, material=...)` to paint the interior of a closed mesh by voxel center. Give XYZ vertices in voxel units and list the zero-based vertex indices of each triangular or planar polygonal face in boundary order. The odd-even fill works in direct and indexed modes and does not require consistent face winding.
 
-`taichi_volume_renderer.stl.load_stl` reads binary or ASCII STL into NumPy arrays. Scale or position the vertices as needed before passing them to an existing canvas. STL coordinates are preserved as stored.
+`taichi_volume_renderer.mesh.load_stl` reads binary or ASCII STL into NumPy arrays. Scale or position the vertices as needed before passing them to an existing canvas. STL coordinates are preserved as stored.
 
 ```python
-from taichi_volume_renderer.stl import load_stl
+from taichi_volume_renderer.mesh import load_stl, transform_mesh
 
 vertices, faces = load_stl("path/to/mesh.stl")
+vertices = transform_mesh(vertices, scale=2., translation=(8., 0., 0.))
 smoke.fill_mesh(vertices, faces, material=(0.3,))
 ```
+
+`transform_mesh` returns new vertices in the original order, so you can reuse the face indices. It applies a scalar or XYZ scale, an optional local-to-world 3×3 rotation, and an XYZ translation in that order. Scaling and rotation are about the origin.
 
 Use `draw_stamps` on a direct `f32` canvas with a `density` channel to paint soft spheres. Radius and peak density can be shared scalars or one value per center. By default, density compositing at each voxel takes the maximum of the existing density and all stamp contributions. Overlapping stamps do not accumulate density. The material with the highest density wins, and the existing material stays on ties. A texture can extend the edge of the sphere, so give `texture_bound` an upper bound on the texture's output in the same call.
 

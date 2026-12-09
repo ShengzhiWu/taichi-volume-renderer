@@ -5,7 +5,7 @@ import unittest
 
 import numpy as np
 
-from taichi_volume_renderer.stl import load_stl
+from taichi_volume_renderer.mesh import load_stl
 
 
 class STLTest(unittest.TestCase):

@@ -1,4 +1,4 @@
-"""Read STL triangle meshes into host arrays."""
+"""Load and transform in-memory triangle meshes."""
 
 from pathlib import Path
 import struct
@@ -58,3 +58,29 @@ def load_stl(path):
         raise ValueError("STL vertices must contain finite coordinates")
     vertices, indices = np.unique(corners, axis=0, return_inverse=True)
     return vertices, indices.reshape(-1, 3)
+
+
+def transform_mesh(vertices, *, translation=(0., 0., 0.), rotation=None, scale=1.):
+    """Return transformed XYZ vertices while keeping the original face indices valid.
+
+    Apply a scalar or per-axis scale, then a local-to-world 3×3 rotation,
+    then an XYZ translation. Scaling and rotation are about the origin.
+    """
+    vertices = np.asarray(vertices, dtype=np.float64)
+    translation = np.asarray(translation, dtype=np.float64)
+    scale = np.asarray(scale, dtype=np.float64)
+    if vertices.ndim != 2 or vertices.shape[1] != 3 or not np.isfinite(vertices).all():
+        raise ValueError("Expected an N by 3 array of finite XYZ vertices")
+    if translation.shape != (3,) or not np.isfinite(translation).all():
+        raise ValueError("Expected a finite XYZ translation")
+    if scale.shape not in ((), (3,)) or not np.isfinite(scale).all():
+        raise ValueError("Expected a finite scalar or XYZ scale")
+    if rotation is None:
+        return vertices * scale + translation
+
+    rotation = np.asarray(rotation, dtype=np.float64)
+    if (rotation.shape != (3, 3) or not np.isfinite(rotation).all()
+            or not np.allclose(rotation.T @ rotation, np.eye(3), atol=1e-6)
+            or np.linalg.det(rotation) <= 0):
+        raise ValueError("Expected a proper 3 by 3 rotation matrix")
+    return (vertices * scale) @ rotation.T + translation
