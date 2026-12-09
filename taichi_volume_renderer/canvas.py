@@ -1,5 +1,6 @@
 from copy import copy
 from itertools import product
+from math import prod
 from numbers import Integral
 
 import numpy as np
@@ -670,6 +671,8 @@ def _paint(field: ti.template(), jobs: ti.types.ndarray(dtype=ti.i32, ndim=2),
                     for c in ti.static(range(field.n)):
                         value[c] = material[c]
                     value[soft] = density
+            elif ti.static(operation == "particles"):
+                value[soft] += ti.cast(data[j, slot], ti.f32)
             elif ti.static(operation == "hits"):
                 coverage = ti.cast(data[jobs[j, 2], voxel] <= jobs[j, 3], ti.f32)
             else:
@@ -698,6 +701,53 @@ def _paint(field: ti.template(), jobs: ti.types.ndarray(dtype=ti.i32, ndim=2),
                     if ti.static(soft >= 0):
                         value[soft] = material[soft] * coverage
         field[jobs[j, 1], slot] = value
+
+
+@ti.kernel
+def _find_particle_bricks(
+    voxels: ti.types.ndarray(dtype=ti.i32, ndim=2),
+    shape: ti.types.vector(3, ti.i32),
+    lookup: ti.types.ndarray(dtype=ti.i32, ndim=3),
+    distinct: ti.types.ndarray(dtype=ti.i32, ndim=2),
+) -> ti.i32:
+    count = 0
+    for i in range(voxels.shape[0]):
+        index = ti.Vector([voxels[i, 0], voxels[i, 1], voxels[i, 2]])
+        if (0 <= index).all() and (index < shape).all():
+            brick = index // 8
+            if ti.atomic_or(lookup[brick], 1) == 0:
+                row = ti.atomic_add(count, 1)
+                for axis in ti.static(range(3)):
+                    distinct[row, axis] = brick[axis]
+    return count
+
+
+@ti.kernel
+def _index_particle_bricks(
+    distinct: ti.types.ndarray(dtype=ti.i32, ndim=2),
+    coordinates: ti.types.ndarray(dtype=ti.i32, ndim=2),
+    lookup: ti.types.ndarray(dtype=ti.i32, ndim=3),
+):
+    for i in range(coordinates.shape[0]):
+        brick = ti.Vector([distinct[i, 0], distinct[i, 1], distinct[i, 2]])
+        lookup[brick] = i
+        for axis in ti.static(range(3)):
+            coordinates[i, axis] = brick[axis]
+
+
+@ti.kernel
+def _count_sparse_particles(
+    counts: ti.types.ndarray(dtype=ti.i32, ndim=2),
+    voxels: ti.types.ndarray(dtype=ti.i32, ndim=2),
+    shape: ti.types.vector(3, ti.i32),
+    lookup: ti.types.ndarray(dtype=ti.i32, ndim=3),
+):
+    for i in range(voxels.shape[0]):
+        index = ti.Vector([voxels[i, 0], voxels[i, 1], voxels[i, 2]])
+        if (0 <= index).all() and (index < shape).all():
+            local = index % 8
+            slot = local[0] + 8 * (local[1] + 8 * local[2])
+            ti.atomic_add(counts[lookup[index // 8], slot], 1)
 
 
 @ti.func
@@ -1213,26 +1263,38 @@ class SparseCanvas:
                                 links=np.asarray(links, np.int32), **options)
         self._replace(specs, rows)
 
-    def _require_empty_particle_canvas(self):
-        self._require_active()
-        if (self.mode != "direct" or len(self.fields) != 1 or self.fields[0].name != "density"
-                or self.fields[0].type != "f32" or self.brick_sizes != (32, 8)
-                or self._roots or self._layers):
-            raise ValueError("Particle accumulation requires an empty direct f32 density canvas")
+    def draw_particles(self, voxels, *, shape):
+        """Add one to density for each Taichi i32 XYZ row inside the given shape.
 
-    def particle_accumulator(self, shape, *, density_from_count):
-        """Accumulate batches of GPU voxel visits, then commit them to this canvas.
-
-        Use the returned context manager to call `draw_particles(voxels)` with
-        Taichi i32 XYZ rows. Indices outside the given XYZ shape are ignored.
-        Supply a Taichi function mapping positive visit counts to positive
-        finite density. Batches allocate rows in the ordinary canvas brick pool,
-        and the canvas publishes the finished bricks when the context exits.
+        Requires a direct f32 canvas with a density channel. The voxel bounds
+        start at zero. Rows outside the bounds are ignored.
         """
-        self._require_empty_particle_canvas()
-        from ._sparse_particles import ParticleAccumulator
+        self._require_active()
+        density = next((i for i, field in enumerate(self.fields) if field.name == "density"), -1)
+        if self.mode != "direct" or self._store.dtype != np.float32 or density < 0:
+            raise ValueError("Particles require direct f32 fields including density")
+        if (not isinstance(voxels, ti.lang._ndarray.ScalarNdarray) or voxels.dtype != ti.i32
+                or len(voxels.shape) != 2 or voxels.shape[1] != 3):
+            raise ValueError("Expected a Taichi i32 ndarray of shape (N, 3)")
+        shape = np.asarray(shape)
+        if (shape.shape != (3,) or shape.dtype.kind not in "iu" or np.any(shape <= 0)
+                or np.any(shape > np.iinfo(np.int32).max - 31)):
+            raise ValueError("Expected three positive voxel dimensions in XYZ order")
 
-        return ParticleAccumulator(self, shape, density_from_count)
+        brick_shape = tuple((int(size) + 7) // 8 for size in shape)
+        lookup = ti.ndarray(ti.i32, brick_shape)
+        candidates = ti.ndarray(ti.i32, (min(voxels.shape[0], prod(brick_shape)), 3))
+        bounds = ti.Vector(shape.tolist())
+        count = _find_particle_bricks(voxels, bounds, lookup, candidates)
+        if not count:
+            return
+        coordinates = np.empty((count, 3), dtype=np.int32)
+        _index_particle_bricks(candidates, coordinates, lookup)
+        counts = ti.ndarray(ti.i32, (count, 512))
+        _count_sparse_particles(counts, voxels, bounds, lookup)
+        specs = [(*self._leaf_slot(*coord), ()) for coord in coordinates.tolist()]
+        rows = self._paint_rows(specs, self._air, "particles", data=counts, soft=density, keep_empty=True)
+        self._replace(specs, rows)
 
     def _replace(self, specs, rows):
         updates = [(root, slot, row) for (root, slot, _), row in zip(specs, rows)]
