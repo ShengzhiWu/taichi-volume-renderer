@@ -136,12 +136,12 @@ class SparseScene(_OrbitScene):
 
     @classmethod
     def from_canvas(cls, canvas, *, saved_camera=None, caustics=True, caustic_photon_density=None, **options):
-        """Render a GPU canvas snapshot by borrowing its material rows."""
+        """Render a snapshot with its own GPU voxel rows."""
+        if canvas._import_layout is not None and not canvas_layout(canvas).valid_optical_values:
+            raise ValueError("Direct optical values must be finite and nonnegative")
         canvas = canvas._fork()
         optics, schema = cls._canvas_materials(canvas, options)
         data = canvas_layout(canvas)
-        if not data.valid_optical_values:
-            raise ValueError("Direct optical values must be finite and nonnegative")
         if saved_camera is not None:
             data = replace(data, player_pose=renderer_pose(saved_camera))
         scene = cls._from_vxb_data(data, *optics, caustics, caustic_photon_density,

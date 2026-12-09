@@ -906,11 +906,25 @@ class SparseCanvas:
     def _fork(self, roots=None):
         self._require_active()
         canvas = copy(self)
-        if roots is not None:
-            canvas._roots = roots
+        canvas._roots = self._copy_tree() if roots is None else roots
         canvas._changes = None
         canvas._layers = tuple(layer._fork() for layer in self._layers)
+        if self._import_layout is not None:
+            canvas._import_layout = (), None
         return canvas
+
+    def _copy_tree(self):
+        def leaves(tree):
+            for child in tree.values():
+                yield from leaves(child) if isinstance(child, dict) else (child,)
+
+        def replace(tree):
+            return {key: replace(child) if isinstance(child, dict) else copies[child]
+                    for key, child in tree.items()}
+
+        roots = self._roots
+        copies = self._store.copy(leaves(roots))
+        return replace(roots)
 
     def _paint_value(self, material):
         if self.mode == "indexed":
@@ -980,11 +994,14 @@ class SparseCanvas:
                     keep_empty=False, texture=None, texture_params=None, inverse_falloff=1.):
         if not specs:
             return ()
-        rows = self._store.reserve(len(specs))
+        old_rows = [self._leaf(root, slot) for root, slot, _ in specs]
+        reusable = [row if row is not None and row.uniform is None and operation != "hits" else None
+                    for row in old_rows]
+        reserved = iter(self._store.reserve(reusable.count(None)))
+        rows = [row if row is not None else next(reserved) for row in reusable]
         indexed = self.mode == "indexed"
-        jobs = [(self._leaf(root, slot), row.row, *args)
-                for (root, slot, args), row in zip(specs, rows)]
-        jobs = np.asarray([(old.row if old else -1, *rest) for old, *rest in jobs], dtype=np.int32)
+        jobs = np.asarray([(old.row if old else -1, row.row, *args)
+                           for old, row, (_, _, args) in zip(old_rows, rows, specs)], dtype=np.int32)
         empty = np.zeros(1, np.int32)
         _paint(self._store.field, jobs, self._pack(material), data if data is not None else empty,
                links if links is not None else empty, low, high, indexed, operation, soft, texture is not None, texture,
@@ -1313,7 +1330,7 @@ class SparseCanvas:
         self._require_active()
         roots = gaussian_blur(self._roots, self.brick_sizes, fields=self.fields,
                               mode=self.mode, sigma=sigma, truncate=truncate, store=self._store)
-        result = self._fork(roots)
+        result = self._fork(roots if sigma else self._copy_tree())
         result._layers = tuple(layer.gaussian_blur(sigma, truncate=truncate) for layer in self._layers)
         return result
 

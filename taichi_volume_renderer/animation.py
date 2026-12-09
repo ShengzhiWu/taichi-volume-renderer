@@ -7,6 +7,8 @@ from pathlib import Path
 
 import numpy as np
 
+from ._sparse_store import Brick
+
 class CanvasAnimation(ABC):
     """An animation with a fixed initial canvas and sequential frame access."""
 
@@ -40,8 +42,12 @@ class CanvasAnimation(ABC):
             yield canvas
         for changes in frames:
             canvas._roots = canvas._apply(canvas._roots, ((root, slot, row) for (root, slot), row
-                                                         in canvas._upload(changes).items()))
+                                                         in canvas._upload(self._copy_changes(changes)).items()))
             yield canvas
+
+    def _copy_changes(self, changes):
+        copies = self._initial._store.copy(row for row in changes.values() if isinstance(row, Brick))
+        return {key: copies[row] if isinstance(row, Brick) else row for key, row in changes.items()}
 
 
 def _difference(before, after):
@@ -60,7 +66,7 @@ def _difference(before, after):
 class _EditableAnimation(CanvasAnimation):
     def __init__(self, canvas):
         super().__init__(canvas)
-        self._tail = self._initial._roots
+        self._tail = canvas._copy_tree()
         self._editor = None
 
     def new_frame(self):
@@ -84,7 +90,9 @@ class _EditableAnimation(CanvasAnimation):
             raise ValueError("Append requires canvases with the same drawing store and brick layout")
         roots = canvas._roots
         self.finish_frame()
-        return self._edit(roots, _difference(self._tail, roots))
+        changes = self._copy_changes(_difference(self._tail, roots))
+        return self._edit(canvas._apply(self._tail, ((root, slot, row) for (root, slot), row in changes.items())),
+                          changes)
 
     def _edit(self, roots, changes):
         self._editor = self._initial._fork(roots)
@@ -118,7 +126,7 @@ class ComputedAnimation(_EditableAnimation):
         self._frames = []
 
     def _store(self, changes):
-        self._frames.append(changes)
+        self._frames.append(self._copy_changes(changes))
 
     def iter_frames(self):
         self.finish_frame()
@@ -169,7 +177,7 @@ class VxbStreamAnimation(_EditableAnimation):
             self._saved = exc_type is None
         finally:
             self._writer = None
-            self._tail = self._initial._roots
+            self._tail = None if self._saved else self._initial._copy_tree()
             self._retire_editor()
 
     def _edit(self, roots, changes):
@@ -214,8 +222,9 @@ class IteratorAnimation(CanvasAnimation):
     @classmethod
     def from_first_hits(cls, canvas, origin, first_frames, *, material, frame_count):
         """Compile a ZYX array of one-based first-hit frames at an XYZ origin."""
-        base = canvas._fork()
-        return cls(base, _first_hit_changes(base, origin, first_frames, material, frame_count))
+        animation = cls(canvas, ())
+        animation._changes = _first_hit_changes(animation._initial, origin, first_frames, material, frame_count)
+        return animation
 
 
 def _first_hit_changes(canvas, origin, first_frames, material, frame_count):

@@ -120,7 +120,7 @@ class SparseSceneTest(unittest.TestCase):
         self.assertEqual(edited.bricks[(0, 0, 0)][1], material)
         pixels = ti.Vector.field(3, ti.f32, shape=(32, 24))
         edited_renderer = SparseScene.from_canvas(canvas, lighting=False)
-        self.assertIs(edited_renderer._values, canvas._store.field)
+        canvas.fill_box((0, 0, 0), (1, 1, 1), material=(43, .75, False))
         edited_renderer.render(pixels)
         actual = pixels.to_numpy()
         reference, *_ = build_vxb_frame(edited, .22)

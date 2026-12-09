@@ -20,6 +20,12 @@ def _copy_rows(source: ti.template(), target: ti.template(), rows: ti.i32):
 
 
 @ti.kernel
+def _copy_selected(field: ti.template(), pairs: ti.types.ndarray(dtype=ti.i32, ndim=2)):
+    for i, slot in ti.ndrange(pairs.shape[0], field.shape[1]):
+        field[pairs[i, 1], slot] = field[pairs[i, 0], slot]
+
+
+@ti.kernel
 def _transfer(field: ti.template(), ids: ti.types.ndarray(dtype=ti.i32, ndim=1),
               array: ti.types.ndarray(), packed: ti.template(), upload: ti.template()):
     for i, slot in ti.ndrange(ids.shape[0], field.shape[1]):
@@ -49,7 +55,7 @@ class Brick:
 
 
 class BrickStore:
-    """Share rows across snapshots. A row is reusable when its last reference dies."""
+    """Pool voxel rows and recycle rows whose handles are no longer in use."""
 
     @classmethod
     def shared(cls, channels, dtype, packed, slots=512):
@@ -106,6 +112,15 @@ class BrickStore:
         indices.extend(range(self.end, needed))
         self.end = needed
         return [Brick(self, row) for row in indices]
+
+    def copy(self, rows):
+        sources = tuple(dict.fromkeys(rows))
+        copies = dict(zip(sources, self.reserve(len(sources)))) if sources else {}
+        if copies:
+            _copy_selected(self.field, np.asarray([(a.row, b.row) for a, b in copies.items()], np.int32))
+            for source, target in copies.items():
+                target.uniform = source.uniform
+        return copies
 
     def transfer(self, rows, data=None):
         ids = np.asarray([brick.row for brick in rows], dtype=np.int32)

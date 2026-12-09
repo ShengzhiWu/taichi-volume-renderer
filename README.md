@@ -172,14 +172,14 @@ The VXB renderer follows the brick hierarchy declared in the file. Uniform brick
 
 ##### Sparse brick topology
 
-The sparse canvas stores its topology as an editable tree of brick references. Edits can insert or remove children locally, and animation snapshots can share unchanged branches and voxel rows.
+The sparse canvas stores its topology as an editable tree of brick references. Edits update existing dense rows in place and insert or remove children locally. In-memory animation commits copy the changed rows.
 
 The renderer uses two GPU lookup layouts.
 
 - **Compact hierarchy** (VXB, VDB, and ordinary canvas scenes, recommended). Each node's children occupy a contiguous range. A ray directly indexes a full group or binary-searches a partially occupied one. Large empty regions can be skipped at their own level, and uniform bricks can occupy any level.
 - **Sector brick table** (for scenes loaded directly from CXW). Each occupied 128³-voxel sector has 4096 entries for its 8³ bricks. After locating the sector, the renderer uses the local brick coordinates for a single table lookup. Empty regions can be skipped by sector or by 8³ brick.
 
-Maintaining contiguous child ranges during frequent insertions and deletions could require moving nodes and updating references. The renderer therefore prepares a lookup table from the canvas topology when rendering a scene or frame. The canvas tree and the renderer's lookup table reference the same GPU voxel rows, including when rendering an editable canvas loaded from a file.
+Maintaining contiguous child ranges during frequent insertions and deletions could require moving nodes and updating references. The renderer therefore prepares a lookup table from the canvas topology when rendering a scene or frame. Sequential rendering borrows the current GPU rows. A static scene created with `from_canvas()` owns a copy of its snapshot rows.
 
 Changes to the brick topology or its GPU row references require updating the renderer's lookup tables. Animation playback updates one canvas in order. `iter_canvas_frames()` consumes and indexes one frame at a time, reusing the renderer while its buffers have room. Render each frame before advancing. Rendering a static scene repeatedly reuses its tables. A field registered through `from_gpu_bricks()` also reuses its tables as voxel values change in place at fixed brick coordinates.
 

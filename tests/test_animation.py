@@ -26,6 +26,9 @@ class CanvasAnimationTest(unittest.TestCase):
     def edit_frames(self, animation):
         first = animation.new_frame()
         first.fill_box((0, 0, 0), (2, 1, 1), material=2)
+        row = first.bricks[(0, 0, 0)][0]
+        first.fill_box((0, 0, 0), (1, 1, 1), material=2)
+        self.assertIs(first.bricks[(0, 0, 0)][0], row)
         painted = first.bricks
         repeat = animation.new_frame()
         with self.assertRaises(RuntimeError):
@@ -48,6 +51,7 @@ class CanvasAnimationTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             last.to_vxb_scene()
         self.assertEqual(expected[1], expected[2])
+        self.assertEqual(expected[1][(0, 0, 0)][0][:3], (2, 2, 0))
         self.assertNotIn((-1, 0, 0), expected[3])
         self.assertEqual(expected[3][(0, 0, 0)][0][:3], (2, 1, 0))
         self.assertEqual(computed._frames[1], {})
