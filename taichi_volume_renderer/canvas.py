@@ -1321,6 +1321,10 @@ class SparseCanvas:
         self._require_active()
         return self._roots
 
+    def copy(self):
+        """Return an independently editable copy of this canvas and its layers."""
+        return self._fork()
+
     def gaussian_blur(self, sigma, *, truncate=3.):
         """Return a blurred copy of this direct-value canvas."""
         self._require_active()
