@@ -14,6 +14,8 @@ import tempfile
 from typing import Dict, Iterator, Tuple, Union
 import zlib
 
+import numpy as np
+
 from .materials import MaterialField, validate_material_fields, validate_material_row
 
 
@@ -125,6 +127,22 @@ def _read_row(stream, fields, layout):
     return tuple(row)
 
 
+def _direct_row_dtype(fields):
+    types = {"f32": "<f4", "i32": "<i4", "bool": "?"}
+    return np.dtype([(field.name, types[field.type]) for field in fields])
+
+
+def _decode_direct_rows(data, dtype):
+    rows = np.frombuffer(data, dtype=dtype)
+    for name in dtype.names:
+        values = rows[name]
+        if values.dtype.kind == "b" and np.any(values.view(np.uint8) > 1):
+            raise ValueError("Invalid VXB boolean")
+        if values.dtype.kind == "f" and not np.isfinite(values).all():
+            raise ValueError("VXB float fields must be finite")
+    return rows
+
+
 def _check_index(index, count):
     if not isinstance(index, Integral) or isinstance(index, bool) or not 0 <= index < count:
         raise ValueError("VXB material index is outside the table")
@@ -146,17 +164,17 @@ def _pack_indices(indices, width, count):
     return data
 
 
-def _unpack_indices(data, width, length=_LEAF_VOXELS):
-    pending = bits = 0
-    mask = (1 << width) - 1
-    source = iter(data)
-    for _ in range(length):
-        while bits < width:
-            pending |= next(source) << bits
-            bits += 8
-        yield pending & mask
-        pending >>= width
-        bits -= width
+def _decode_indices(data, width, length=_LEAF_VOXELS):
+    row_bytes = (length * width + 7) // 8
+    packed = np.frombuffer(data, dtype=np.uint8).reshape(-1, row_bytes)
+    # A 16-bit index at a nonzero bit offset can span three bytes.
+    padded = np.pad(packed, ((0, 0), (0, 2)))
+    bits = np.arange(length, dtype=np.intp) * width
+    offsets = bits // 8
+    values = padded[:, offsets].astype(np.uint32)
+    values |= padded[:, offsets + 1].astype(np.uint32) << 8
+    values |= padded[:, offsets + 2].astype(np.uint32) << 16
+    return ((values >> (bits % 8).astype(np.uint32)) & ((1 << width) - 1)).astype(np.uint16)
 
 
 def _is_uniform(brick, indexed):
@@ -272,7 +290,7 @@ def _write_replacements(stream, brick, ratios, level, width, count, row_format):
         _write_voxel_changes(stream, range(_LEAF_VOXELS), brick, width, count, row_format)
 
 
-def _read_brick(stream, ratios, level, width, count, row_format, read_mixed=None, *, old=None, air=None):
+def _read_brick(stream, ratios, level, width, count, row_format, direct_dtype, read_mixed=None, *, old=None, air=None):
     tag = _read_exact(stream, 1)[0]
     if tag == 0:
         if not count:
@@ -301,7 +319,7 @@ def _read_brick(stream, ratios, level, width, count, row_format, read_mixed=None
                 raise ValueError("VXB child slots must be sorted, unique, and in range")
             previous = slot
             children[slot] = _read_brick(
-                stream, ratios, level + 1, width, count, row_format, read_mixed,
+                stream, ratios, level + 1, width, count, row_format, direct_dtype, read_mixed,
                 old=children.get(slot, inherited) if old is not None else None, air=air,
             )
         if old is not None:
@@ -323,24 +341,28 @@ def _read_brick(stream, ratios, level, width, count, row_format, read_mixed=None
             data = _read_exact(stream, (bits + 7) // 8)
             if bits % 8 and data[-1] >> (bits % 8):
                 raise ValueError("Invalid VXB voxel change padding")
-            updates = _unpack_indices(data, width, length)
-        else:
-            updates = (_read_row(stream, *row_format) for _ in slots)
-        for slot, value in zip(slots, updates):
-            if count and value >= count:
+            updates = [int.from_bytes(data, "little")] if length == 1 else _decode_indices(data, width, length)[0].tolist()
+            if max(updates) >= count:
                 raise ValueError("Invalid VXB voxel change index")
+        elif length == 1:
+            updates = [_read_row(stream, *row_format)]
+        else:
+            data = _read_exact(stream, length * direct_dtype.itemsize)
+            updates = _decode_direct_rows(data, direct_dtype).tolist()
+        for slot, value in zip(slots, updates):
             values[slot] = value
         return tuple(values)
     if tag == 2 and old is None and level == len(ratios):
+        size = _LEAF_VOXELS * row_format[1].size if not count else _LEAF_VOXELS * width // 8
         if read_mixed is not None:
-            size = _LEAF_VOXELS * row_format[1].size if not count else _LEAF_VOXELS * width // 8
             return read_mixed(stream, size)
+        data = _read_exact(stream, size)
         if not count:
-            return tuple(_read_row(stream, *row_format) for _ in range(_LEAF_VOXELS))
-        indices = tuple(_unpack_indices(_read_exact(stream, _LEAF_VOXELS * width // 8), width))
-        if max(indices) >= count:
+            return tuple(_decode_direct_rows(data, direct_dtype).tolist())
+        indices = _decode_indices(data, width)[0]
+        if indices.max() >= count:
             raise ValueError("Invalid VXB dense brick indices")
-        return indices
+        return tuple(indices.tolist())
     raise ValueError("Invalid VXB brick tag for this level")
 
 
@@ -385,6 +407,7 @@ def _open_vxb(path):
         if directory_start < rows_end + frame_count * _U32.size:
             raise ValueError("Truncated VXB material table or frame directory")
         row_format = (fields, row_layout)
+        direct_dtype = _direct_row_dtype(fields) if direct else None
         rows = None if direct else tuple(_read_row(stream, *row_format) for _ in range(count))
         width = (count - 1).bit_length() if count else 0
         stream.seek(directory_start)
@@ -429,7 +452,8 @@ def _open_vxb(path):
                     raise ValueError("Invalid VXB decompressed brick size")
                 payload = BytesIO(data)
                 old = previous_roots.get(coord, air) if frame else None
-                brick = _read_brick(payload, ratios, 0, width, count, row_format, read_mixed, old=old, air=air)
+                brick = _read_brick(payload, ratios, 0, width, count, row_format, direct_dtype, read_mixed,
+                                    old=old, air=air)
                 if payload.read(1):
                     raise ValueError("Unexpected bytes at the end of a VXB brick")
                 yield coord, brick

@@ -11,7 +11,8 @@ import numpy as np
 
 from .materials import _copy_rgba, cluster_materials, renderer_materials, renderer_pose
 from .sparse_data import BrickHierarchy, Entity, SparseVolumeData, _write_tree
-from .vxb import VxbScene, _open_vxb, _read_exact, _vxb_writer, open_vxb_animation, save_vxb
+from .vxb import (VxbScene, _decode_direct_rows, _decode_indices, _direct_row_dtype, _open_vxb,
+                  _read_exact, _vxb_writer, open_vxb_animation, save_vxb)
 
 
 _SKIPPED_MIXED = object()
@@ -58,27 +59,39 @@ def vxb_frame_counts(scene):
 
 def _write_mixed_indices(blocks, mixed, width, material_count):
     indices, packed = zip(*mixed)
-    row_bytes = 512 * width // 8
-    # Each index spans at most three bytes. Padding permits the final gather.
-    raw = np.frombuffer(b"".join(packed) + b"\x00\x00", dtype=np.uint8)
-    bit = np.arange(512, dtype=np.uint32) * width
-    offsets = np.arange(len(packed), dtype=np.intp)[:, None] * row_bytes + (bit // 8)
-    bits = raw[offsets].astype(np.uint32)
-    bits |= raw[offsets + 1].astype(np.uint32) << 8
-    bits |= raw[offsets + 2].astype(np.uint32) << 16
-    values = (bits >> (bit % 8)) & ((1 << width) - 1)
+    values = _decode_indices(b"".join(packed), width)
     maximum = values.max(axis=1)
     if np.any(maximum >= material_count) or np.any(values.min(axis=1) == maximum):
         raise ValueError("Invalid VXB mixed brick indices")
     blocks[list(indices)] = values
 
 
-def _load_bricks(read_roots, sizes, materials, columns, density, *, packed_indices, fields=None,
+def _write_mixed_values(blocks, mixed, row_dtype, columns, density, editable, density_only):
+    indices, payloads = zip(*mixed)
+    rows = _decode_direct_rows(b"".join(payloads), row_dtype).reshape(-1, 512)
+    target = blocks[indices[0]:indices[0] + len(mixed)]
+    names = row_dtype.names
+    if density_only:
+        target[:] = rows[names[0]]
+    elif (editable and target.dtype == np.float32) or (not editable and names == ("r", "g", "b", "density")):
+        target[:] = rows.view("<f4").reshape(target.shape)
+    elif editable:
+        for channel, name in enumerate(names):
+            values = rows[name]
+            if values.dtype.kind != "b":
+                values = values.astype(values.dtype.newbyteorder("="), copy=False).view(np.uint32)
+            target[..., channel] = values
+    else:
+        values = np.stack([rows[name] for name in names], axis=-1)
+        _copy_rgba(target, values, columns, density)
+        target[~np.any(values, axis=-1)] = 0.
+
+
+def _load_bricks(read_roots, sizes, materials, columns, density, *, read_payload, schema, editable,
                  density_only=False):
     indexed = materials is not None
-    packed = indexed and packed_indices
-    raw_density = density_only and not indexed and packed_indices
-    read_payload = packed or raw_density
+    fields = schema if editable else None
+    row_dtype = _direct_row_dtype(schema) if read_payload and not indexed else None
     roots = []
     counts = [0, 0, 0]
     for coord, brick in read_roots(_skip_mixed if read_payload else None):
@@ -102,6 +115,13 @@ def _load_bricks(read_roots, sizes, materials, columns, density, *, packed_indic
     mixed = []
     mixed_row = 0
 
+    def flush_mixed():
+        if indexed:
+            _write_mixed_indices(blocks, mixed, width, len(materials))
+        else:
+            _write_mixed_values(blocks, mixed, row_dtype, columns, density, editable, density_only)
+        mixed.clear()
+
     def write_leaf(values, origin, size):
         nonlocal mixed_row
         uniform = isinstance(values, int) if indexed else not isinstance(values, bytes) and not isinstance(values[0], tuple)
@@ -112,14 +132,12 @@ def _load_bricks(read_roots, sizes, materials, columns, density, *, packed_indic
             row = mixed_row
             mixed_row += 1
             mixed_origins[row] = origin
-        if indexed:
-            if uniform or not packed:
-                blocks[row] = values
-            else:
-                mixed.append((row, values))
-                if len(mixed) == 1024:
-                    _write_mixed_indices(blocks, mixed, width, len(materials))
-                    mixed.clear()
+        if read_payload and not uniform:
+            mixed.append((row, values))
+            if len(mixed) == 1024:
+                flush_mixed()
+        elif indexed:
+            blocks[row] = values
         elif fields is not None:
             if dtype == np.float32:
                 blocks[row] = values
@@ -128,8 +146,6 @@ def _load_bricks(read_roots, sizes, materials, columns, density, *, packed_indic
                 for c, field in enumerate(fields):
                     dtype_c = {"f32": np.float32, "i32": np.int32, "bool": np.uint32}[field.type]
                     blocks[row, :, c] = np.asarray(rows[..., c], dtype=dtype_c).view(np.uint32)
-        elif raw_density and not uniform:
-            blocks[row] = np.frombuffer(values, dtype="<f4")
         elif density_only:
             blocks[row] = np.asarray(values, dtype=np.float32)[..., 0]
         else:
@@ -144,11 +160,7 @@ def _load_bricks(read_roots, sizes, materials, columns, density, *, packed_indic
         origin = tuple(axis * sizes[0] for axis in coord)
         next_index = _write_tree(nodes, index, next_index, 0, brick, origin, sizes, write_leaf)
     if mixed:
-        _write_mixed_indices(blocks, mixed, width, len(materials))
-    if raw_density:
-        for start in range(0, mixed_count, 8192):
-            if not np.isfinite(blocks[start:min(start + 8192, mixed_count)]).all():
-                raise ValueError("VXB float fields must be finite")
+        flush_mixed()
     entity = Entity(np.zeros(3), np.eye(3), 0, len(roots), lower, upper)
     hierarchy = BrickHierarchy(sizes, nodes, mixed_origins)
     return SparseVolumeData([entity], coordinates.astype(np.int32), None,
@@ -160,7 +172,7 @@ def load_vxb_volume(path, density, *, frame=0, editable=False):
     if frame == 0:
         with _open_vxb(path) as (fields, materials, sizes, camera, read_roots, *_):
             return _build_volume(fields, materials, sizes, camera, read_roots, density,
-                                 packed_indices=True, editable=editable)
+                                 read_payload=True, editable=editable)
 
     with open_vxb_animation(path) as animation:
         if not 0 <= frame < animation.frame_count:
@@ -177,18 +189,20 @@ def build_vxb_frame(scene, density, *, editable=False):
         return iter(roots)
 
     return _build_volume(scene.fields, scene.materials, scene.brick_sizes, scene.camera, read_roots, density,
-                         packed_indices=False, editable=editable)
+                         read_payload=False, editable=editable)
 
 
-def _build_volume(fields, materials, sizes, camera, read_roots, density, *, packed_indices, editable):
+def _build_volume(fields, materials, sizes, camera, read_roots, density, *, read_payload, editable):
     if editable:
         if materials is not None and len(materials) > 65536:
             raise ValueError("Sparse canvases support at most 65536 indexed materials")
-        data = _load_bricks(read_roots, sizes, materials, None, density, packed_indices=packed_indices, fields=fields)
+        data = _load_bricks(read_roots, sizes, materials, None, density, read_payload=read_payload,
+                            schema=fields, editable=True)
         data.player_pose = renderer_pose(camera)
         return data, fields, materials, camera
     columns, optics = renderer_materials(fields, materials, density)
-    data = _load_bricks(read_roots, sizes, materials, columns, density, packed_indices=packed_indices,
+    data = _load_bricks(read_roots, sizes, materials, columns, density, read_payload=read_payload,
+                        schema=fields, editable=False,
                         density_only=len(fields) == 1 and "density" in columns)
     data.player_pose = renderer_pose(camera)
     return data, *optics

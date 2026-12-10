@@ -198,6 +198,22 @@ class SparseSceneTest(unittest.TestCase):
         SparseScene(reference, lighting=False).render(pixels)
         np.testing.assert_array_equal(actual, pixels.to_numpy())
 
+    def test_direct_vxb_batch_decode_preserves_editable_material_types(self):
+        fields = (MaterialField("tag", "i32"), MaterialField("density", "f32"), MaterialField("marked", "bool"))
+        material = (-2**31, .25, True)
+        air = (0, 0., False)
+        world = VxbScene(fields, None, (8,), {(0, 0, 0): (material, air) * 256})
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "mixed-fields.vxb"
+            save_vxb(path, world)
+            rendered, *_ = load_vxb_volume(path, density=.22)
+            editable, *_ = load_vxb_volume(path, density=.22, editable=True)
+        np.testing.assert_array_equal(rendered.blocks[0, :2], [(1., 1., 1., .25), (0., 0., 0., 0.)])
+        self.assertEqual(editable.blocks[0, 0, 0].view(np.int32), material[0])
+        self.assertEqual(editable.blocks[0, 0, 1].view(np.float32), material[1])
+        self.assertEqual(editable.blocks[0, 0, 2], 1)
+        np.testing.assert_array_equal(editable.blocks[0, 1], (0, 0, 0))
+
     def test_loaded_animation_frames_share_editable_store(self):
         ti.init(arch=ti.cpu)
         self.addCleanup(ti.reset)

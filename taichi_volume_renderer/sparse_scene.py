@@ -324,7 +324,7 @@ class SparseScene(_OrbitScene):
             for frame in frames:
                 data, optics = load_frame(frame)
                 if scene is None:
-                    scene = cls._from_vxb_data(data, *optics, caustics, caustics_photon_density,
+                    scene = cls._from_vxb_data(data, *optics, caustics, caustic_photon_density,
                                                _frame_capacity=capacity, **options)
                 else:
                     scene._load_frame(data)
