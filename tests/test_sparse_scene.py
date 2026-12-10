@@ -22,6 +22,30 @@ from taichi_volume_renderer.vxb_scene import build_vxb_frame, load_vxb_volume
 
 
 class SparseSceneTest(unittest.TestCase):
+    def test_smoke_density_factor_scales_vxb_density_and_shadows(self):
+        ti.init(arch=ti.cpu)
+        self.addCleanup(ti.reset)
+        fields = (MaterialField("density", "f32"),)
+        world = VxbScene(fields, ((0.,), (.25,)), (8,), {(0, 0, 0): 1})
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "density.vxb"
+            save_vxb(path, world)
+            scene = SparseScene.from_file(path, smoke_density_factor=2.)
+        result = ti.Vector.field(2, ti.f32, shape=())
+
+        @ti.kernel
+        def sample():
+            origin = ti.Vector([.5, .5, .5])
+            direction = ti.Vector([1., 0., 0.])
+            result[None] = ti.Vector([scene._sample_voxel(0, 0, False).w,
+                                      scene._light_transmittance(origin, direction, light_distance=.5)])
+
+        sample()
+        np.testing.assert_allclose(result[None].to_numpy(), [.5, .75])
+        scene.smoke_density_factor = .5
+        sample()
+        np.testing.assert_allclose(result[None].to_numpy(), [.125, .9375])
+
     def test_density_only_vxb_uses_single_channel(self):
         ti.init(arch=ti.cpu)
         self.addCleanup(ti.reset)

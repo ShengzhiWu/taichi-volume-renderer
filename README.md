@@ -110,6 +110,8 @@ In Python, use `DisplayWindow.from_file()` or `DisplayWindow.from_cxw()`. The CX
 
 CXW v7/v8 stores 16-bit block codes. Direct float storage is a renderer option. The importer reads packed RGB colors, uses zero density for air, and assigns occupied voxels a default density of 0.22. Use `--density` to change the occupied voxel density. The default `--storage auto` keeps the block codes as indices. In Python, pass `storage=` to either loading method to select another storage mode.
 
+Use `--density-factor` in the sparse viewer or pass `smoke_density_factor=` when creating a scene to multiply every voxel's density, including densities stored in VXB files. The default factor is `1`. After setting `scene.smoke_density_factor` on an existing scene, refresh lighting and caustics before rendering.
+
 For CXW, either `--refraction-mode interface` or `--refraction-mode gradient` enables refraction with preset indices for air and water (palette ID 3) and a low density for water.
 
 ##### Convert CXW to VXB

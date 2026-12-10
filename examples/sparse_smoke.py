@@ -42,6 +42,7 @@ def main():
     parser.add_argument("--highlight-shoulder", type=float, metavar="N",
                         help="Compress display highlights above N, with 0 < N < 1")
     parser.add_argument("--density", type=float, default=0.22, help="Density assigned to occupied CXW voxels")
+    parser.add_argument("--density-factor", type=float, default=1., help="Multiply all voxel densities by this factor")
     parser.add_argument("--storage", choices=("auto", "indexed", "direct"), default="auto",
                         help="Choose storage from the file (default), or force indexed or direct values")
     parser.add_argument("--thicken-ground", type=int, default=0, metavar="N",
@@ -110,7 +111,8 @@ def main():
     try:
         window = DisplayWindow.from_file(
             args.path, resolution=args.resolution, taichi_arch=getattr(ti, arch),
-            camera=args.camera, density=args.density, gamma=args.gamma, storage=args.storage,
+            camera=args.camera, density=args.density, smoke_density_factor=args.density_factor,
+            gamma=args.gamma, storage=args.storage,
             grid_name=args.grid, step_length=args.step, light_step_length=args.light_step,
             max_steps=args.max_steps,
             caustics=not args.no_caustics, caustic_photon_density=args.caustic_photon_density,

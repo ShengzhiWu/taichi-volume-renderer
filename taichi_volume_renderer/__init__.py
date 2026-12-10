@@ -14,7 +14,7 @@ from .math import rotation_matrix_to_quaternion, rotation_quaternion_to_matrix
 __version__ = "1.6.0"
 
 class _OrbitScene:
-    def __init__(self, background):
+    def __init__(self, background, smoke_density_factor):
         self._scale = self._navigation_unit = 1.0
         self._target = ti.Vector.field(3, dtype=ti.f32, shape=())
         # Camera
@@ -29,6 +29,16 @@ class _OrbitScene:
         self._camera_theta = ti.field(dtype=ti.f32, shape=())
         self._background = ti.Vector.field(3, dtype=ti.f32, shape=())
         self._background[None] = ti.Vector(background)
+        self._smoke_density_factor = ti.field(dtype=ti.f32, shape=())
+        self._smoke_density_factor[None] = smoke_density_factor
+
+    @property
+    def smoke_density_factor(self):
+        return self._smoke_density_factor[None]
+
+    @smoke_density_factor.setter
+    def smoke_density_factor(self, value):
+        self._smoke_density_factor[None] = value
 
     def _make_render(self, pixel_type=ti.template(), long_edge_fov=None):
         if long_edge_fov is None:
@@ -225,8 +235,6 @@ class Scene(_OrbitScene):
 
         # Volume data
         self.smoke_density = smoke_density_taichi  # Smoke density
-        self._smoke_density_factor = ti.field(dtype=ti.f32, shape=())
-        self._smoke_density_factor[None] = smoke_density_factor
         self.smoke_color = smoke_color_taichi  # Smoke color
         self.index_of_refraction = index_of_refraction_taichi
 
@@ -234,7 +242,7 @@ class Scene(_OrbitScene):
         self.point_lights_pos = point_lights_pos_taichi
         self.point_lights_intensity = point_lights_intensity_taichi
     
-        super().__init__(background)
+        super().__init__(background, smoke_density_factor)
 
         # Ray tracing
         self._step_length = ti.field(dtype=ti.f32, shape=())
@@ -422,14 +430,6 @@ class Scene(_OrbitScene):
         self.ray_tracing = ray_tracing
 
         self.render = self._make_render()
-
-    @property
-    def smoke_density_factor(self):
-        return self._smoke_density_factor[None]
-
-    @smoke_density_factor.setter
-    def smoke_density_factor(self, value):
-        self._smoke_density_factor[None] = value
 
     @property
     def step_length(self):

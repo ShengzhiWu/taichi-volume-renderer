@@ -341,13 +341,14 @@ class SparseScene(_OrbitScene):
         index_of_refraction=None, refraction_mode="interface", interface_normals=None, emission=None,
         reflection_environment=None, refractive_shadow_passthrough="auto", caustic_photon_density=None,
         caustic_multiplier=1.0, caustic_dispersion=0.0, caustic_spectral_samples=3,
-        interface_normal_neighborhood="3*3*2", *, _frame_capacity=None, _gpu_values=None, _gpu_schema=None,
-        _gpu_emission=None, _gpu_material_ids=None,
+        interface_normal_neighborhood="3*3*2", *, smoke_density_factor=1., _frame_capacity=None,
+        _gpu_values=None, _gpu_schema=None, _gpu_emission=None, _gpu_material_ids=None,
     ):
         """Use voxel units for ray steps and the dense scene's units for point lights.
 
         A directional light is (direction towards the source in Z-up world axes, RGB intensity).
         Ambient light is a constant RGB intensity added at every occupied voxel.
+        smoke_density_factor scales all voxel densities at render time.
         index_of_refraction is an optional 65,536-entry lookup table for indexed storage.
         Entry 0 is the ambient medium, including air outside allocated bricks.
         refraction_mode selects the dense gradient step or discrete interface optics.
@@ -364,6 +365,8 @@ class SparseScene(_OrbitScene):
                 raise ValueError(f"{name} must be finite and positive")
         if not np.isfinite(density) or density < 0:
             raise ValueError("density must be finite and nonnegative")
+        if not np.isfinite(smoke_density_factor) or not 0 <= smoke_density_factor <= np.finfo(np.float32).max:
+            raise ValueError("smoke_density_factor must be a finite nonnegative float32")
         validate_gamma(gamma)
         ambient = ambient_light_parameters(ambient_light)
         if not 0 < stop_threshold < 1:
@@ -435,7 +438,7 @@ class SparseScene(_OrbitScene):
         self._emissive = emission is not None or self._has_gpu_emission
         default_max_steps = REFRACTIVE_MAX_STEPS if self._refractive else 0
         self._max_steps = default_max_steps if max_steps is None else int(max_steps)
-        super().__init__(background)
+        super().__init__(background, smoke_density_factor)
         self._shared_rows = data.gpu_rows is not None
         self._mapped_rows = data.material_rows is not None
         self._init_lookup(data)
@@ -983,6 +986,7 @@ class SparseScene(_OrbitScene):
                         sample.xyz = ti.Vector([1., 1., 1.])
                 else:
                     sample = self._materials[code]
+        sample.w *= self._smoke_density_factor[None]
         return sample
 
     @ti.func
