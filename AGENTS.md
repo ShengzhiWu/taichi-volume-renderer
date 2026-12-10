@@ -2,6 +2,7 @@
 
 ## Software Development and User Collaboration
 
+- Record only general rules in this file. Keep case-specific rules out of this file.
 - Keep design rules for library tools, algorithms, and software behavior in this section, even when they affect scene data or rendered images. Reserve Scene Design for rules about the content and appearance of individual scenes.
 - For questions or investigation requests, inspect and report your findings. Changes to files, code, or project state require an explicit user request.
 - Interpret a question about a scene's resolution as asking for the model's resolution. Answer only with the model's resolution.
@@ -17,6 +18,8 @@
 - Create Git branches or worktrees only when the user explicitly requests their creation.
 - Allow a dependency between code files only when it is warranted by both their responsibilities and the repository's file structure.
 - Before implementing a feature, identify which component owns each data type and operation, and check that dependencies point toward the component that owns them. Keep logically and semantically independent concerns independently usable. For example, file codecs should translate scene data at the I/O boundary, and in-memory drawing and editing should remain independent of file formats.
+- A sparse scene contains content in many small local regions separated by empty regions that can be several orders of magnitude larger.
+- Use a dense temporary table for drawing only when the geometry densely occupies the table's region. A tight local bounding box can qualify for a solid sphere or a line segment. A point cloud can remain sparse inside its own bounding box, so organize its drawing data by the voxels or bricks the points actually hit.
 - Library drawing and voxel editing operations must not automatically merge bricks into uniform bricks unless the operation itself fills a region with a constant value.
 - If performance considerations justify coupling otherwise independent concerns, report the coupling to the user before implementation. Explain which components become dependent, why the independent design is insufficient, the expected performance benefit, and what flexibility the coupling costs.
 - Name Python entry scripts for the action they perform. Subdirectory entry points may use a descriptive filename or use `__main__.py` when package-level execution is useful.

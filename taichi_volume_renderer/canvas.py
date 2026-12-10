@@ -1,6 +1,5 @@
 from copy import copy, deepcopy
 from itertools import product
-from math import prod
 from numbers import Integral
 
 import numpy as np
@@ -704,50 +703,94 @@ def _paint(field: ti.template(), jobs: ti.types.ndarray(dtype=ti.i32, ndim=2),
 
 
 @ti.kernel
-def _find_particle_bricks(
+def _particle_sort_rows(
     voxels: ti.types.ndarray(dtype=ti.i32, ndim=2),
     shape: ti.types.vector(3, ti.i32),
-    lookup: ti.types.ndarray(dtype=ti.i32, ndim=3),
-    distinct: ti.types.ndarray(dtype=ti.i32, ndim=2),
+    particles: ti.types.ndarray(dtype=ti.i32, ndim=2),
 ) -> ti.i32:
     count = 0
     for i in range(voxels.shape[0]):
-        index = ti.Vector([voxels[i, 0], voxels[i, 1], voxels[i, 2]])
-        if (0 <= index).all() and (index < shape).all():
-            brick = index // 8
-            if ti.atomic_or(lookup[brick], 1) == 0:
-                row = ti.atomic_add(count, 1)
-                for axis in ti.static(range(3)):
-                    distinct[row, axis] = brick[axis]
+        point = ti.Vector([voxels[i, 0], voxels[i, 1], voxels[i, 2]])
+        if (0 <= point).all() and (point < shape).all():
+            row = ti.atomic_add(count, 1)
+            for axis in ti.static(range(3)):
+                particles[row, axis] = point[axis] // 8
+            local = point % 8
+            particles[row, 3] = local[0] + 8 * (local[1] + 8 * local[2])
     return count
 
 
 @ti.kernel
-def _index_particle_bricks(
-    distinct: ti.types.ndarray(dtype=ti.i32, ndim=2),
-    coordinates: ti.types.ndarray(dtype=ti.i32, ndim=2),
-    lookup: ti.types.ndarray(dtype=ti.i32, ndim=3),
+def _pad_particle_sort(particles: ti.types.ndarray(dtype=ti.i32, ndim=2), start: ti.i32, end: ti.i32):
+    for i in range(start, end):
+        particles[i, 0] = -1
+
+
+@ti.func
+def _particle_brick_at(particles: ti.template(), i):
+    return ti.Vector([particles[i, 0], particles[i, 1], particles[i, 2]])
+
+
+@ti.kernel
+def _sort_particle_bricks(
+    particles: ti.types.ndarray(dtype=ti.i32, ndim=2),
+    pairs: ti.i32,
+    width: ti.i32,
+    stride: ti.i32,
 ):
-    for i in range(coordinates.shape[0]):
-        brick = ti.Vector([distinct[i, 0], distinct[i, 1], distinct[i, 2]])
-        lookup[brick] = i
-        for axis in ti.static(range(3)):
-            coordinates[i, axis] = brick[axis]
+    # One stage of a bitonic sort. Compare XYZ directly to support the full coordinate range.
+    for pair in range(pairs):
+        left = 2 * pair - pair % stride
+        right = left + stride
+        a = _particle_brick_at(particles, left)
+        b = _particle_brick_at(particles, right)
+        if left & width:
+            a, b = b, a
+        if (a[0] > b[0] or (a[0] == b[0] and
+                (a[1] > b[1] or (a[1] == b[1] and a[2] > b[2])))):
+            for col in ti.static(range(4)):
+                value = particles[left, col]
+                particles[left, col] = particles[right, col]
+                particles[right, col] = value
+
+
+@ti.kernel
+def _find_particle_bricks(
+    particles: ti.types.ndarray(dtype=ti.i32, ndim=2),
+    start: ti.i32,
+    end: ti.i32,
+    starts: ti.types.ndarray(dtype=ti.i32, ndim=1),
+) -> ti.i32:
+    count = 0
+    for i in range(start, end):
+        first_in_brick = True
+        if i > start:
+            first_in_brick = (_particle_brick_at(particles, i) != _particle_brick_at(particles, i - 1)).any()
+        if first_in_brick:
+            starts[ti.atomic_add(count, 1)] = i
+    return count
 
 
 @ti.kernel
 def _count_sparse_particles(
     counts: ti.types.ndarray(dtype=ti.i32, ndim=2),
-    voxels: ti.types.ndarray(dtype=ti.i32, ndim=2),
-    shape: ti.types.vector(3, ti.i32),
-    lookup: ti.types.ndarray(dtype=ti.i32, ndim=3),
+    particles: ti.types.ndarray(dtype=ti.i32, ndim=2),
+    starts: ti.types.ndarray(dtype=ti.i32, ndim=1),
+    end: ti.i32,
+    coordinates: ti.types.ndarray(dtype=ti.i32, ndim=2),
 ):
-    for i in range(voxels.shape[0]):
-        index = ti.Vector([voxels[i, 0], voxels[i, 1], voxels[i, 2]])
-        if (0 <= index).all() and (index < shape).all():
-            local = index % 8
-            slot = local[0] + 8 * (local[1] + 8 * local[2])
-            ti.atomic_add(counts[lookup[index // 8], slot], 1)
+    for row, lane in ti.ndrange(counts.shape[0], 32):
+        start = starts[row]
+        brick = _particle_brick_at(particles, start)
+        if lane == 0:
+            for axis in ti.static(range(3)):
+                coordinates[row, axis] = brick[axis]
+        i = start + lane
+        while i < end:
+            if (_particle_brick_at(particles, i) != brick).any():
+                break
+            ti.atomic_add(counts[row, particles[i, 3]], 1)
+            i += 32
 
 
 @ti.func
@@ -1294,17 +1337,29 @@ class SparseCanvas:
                 or np.any(shape > np.iinfo(np.int32).max - 31)):
             raise ValueError("Expected three positive voxel dimensions in XYZ order")
 
-        brick_shape = tuple((int(size) + 7) // 8 for size in shape)
-        lookup = ti.ndarray(ti.i32, brick_shape)
-        candidates = ti.ndarray(ti.i32, (min(voxels.shape[0], prod(brick_shape)), 3))
-        bounds = ti.Vector(shape.tolist())
-        count = _find_particle_bricks(voxels, bounds, lookup, candidates)
-        if not count:
+        size = voxels.shape[0]
+        if not size:
             return
+        particles = ti.ndarray(ti.i32, (1 << (size - 1).bit_length(), 4))
+        valid = _particle_sort_rows(voxels, ti.Vector(shape.tolist()), particles)
+        if not valid:
+            return
+        end = 1 << (valid - 1).bit_length()
+        start = end - valid
+        if start:
+            _pad_particle_sort(particles, valid, end)
+        width = 2
+        while width <= end:
+            stride = width // 2
+            while stride:
+                _sort_particle_bricks(particles, end // 2, width, stride)
+                stride //= 2
+            width *= 2
+        starts = ti.ndarray(ti.i32, valid)
+        count = _find_particle_bricks(particles, start, end, starts)
         coordinates = np.empty((count, 3), dtype=np.int32)
-        _index_particle_bricks(candidates, coordinates, lookup)
         counts = ti.ndarray(ti.i32, (count, 512))
-        _count_sparse_particles(counts, voxels, bounds, lookup)
+        _count_sparse_particles(counts, particles, starts, end, coordinates)
         specs = [(*self._leaf_slot(*coord), ()) for coord in coordinates.tolist()]
         rows = self._paint_rows(specs, self._air, "particles", data=counts, soft=density, keep_empty=True)
         self._replace(specs, rows)
