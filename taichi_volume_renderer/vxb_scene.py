@@ -14,8 +14,12 @@ from .sparse_data import BrickHierarchy, Entity, SparseVolumeData, _write_tree
 from .vxb import VxbScene, _open_vxb, _read_exact, _vxb_writer, open_vxb_animation, save_vxb
 
 
+_SKIPPED_MIXED = object()
+
+
 def _skip_mixed(stream, size):
     _read_exact(stream, size)
+    return _SKIPPED_MIXED
 
 
 def _tree_counts(brick, indexed, counts):
@@ -23,6 +27,8 @@ def _tree_counts(brick, indexed, counts):
     if isinstance(brick, dict):
         for child in brick.values():
             _tree_counts(child, indexed, counts)
+    elif brick is _SKIPPED_MIXED:
+        counts[1] += 1
     else:
         uniform = isinstance(brick, int) if indexed else not isinstance(brick[0], tuple)
         counts[2 if uniform else 1] += 1
@@ -71,9 +77,11 @@ def _load_bricks(read_roots, sizes, materials, columns, density, *, packed_indic
                  density_only=False):
     indexed = materials is not None
     packed = indexed and packed_indices
+    raw_density = density_only and not indexed and packed_indices
+    read_payload = packed or raw_density
     roots = []
     counts = [0, 0, 0]
-    for coord, brick in read_roots(_skip_mixed if packed else None):
+    for coord, brick in read_roots(_skip_mixed if read_payload else None):
         roots.append(coord)
         _tree_counts(brick, indexed, counts)
     node_count, mixed_count, uniform_count = counts
@@ -96,7 +104,7 @@ def _load_bricks(read_roots, sizes, materials, columns, density, *, packed_indic
 
     def write_leaf(values, origin, size):
         nonlocal mixed_row
-        uniform = isinstance(values, int) if indexed else not isinstance(values[0], tuple)
+        uniform = isinstance(values, int) if indexed else not isinstance(values, bytes) and not isinstance(values[0], tuple)
         if uniform:
             row = mixed_count + len(uniform_bricks)
             uniform_bricks.append((size.bit_length() - 1, *(axis // size for axis in origin), row))
@@ -120,6 +128,8 @@ def _load_bricks(read_roots, sizes, materials, columns, density, *, packed_indic
                 for c, field in enumerate(fields):
                     dtype_c = {"f32": np.float32, "i32": np.int32, "bool": np.uint32}[field.type]
                     blocks[row, :, c] = np.asarray(rows[..., c], dtype=dtype_c).view(np.uint32)
+        elif raw_density and not uniform:
+            blocks[row] = np.frombuffer(values, dtype="<f4")
         elif density_only:
             blocks[row] = np.asarray(values, dtype=np.float32)[..., 0]
         else:
@@ -130,11 +140,15 @@ def _load_bricks(read_roots, sizes, materials, columns, density, *, packed_indic
         return row
 
     next_index = len(roots)
-    for index, (coord, brick) in enumerate(read_roots(_read_exact if packed else None)):
+    for index, (coord, brick) in enumerate(read_roots(_read_exact if read_payload else None)):
         origin = tuple(axis * sizes[0] for axis in coord)
         next_index = _write_tree(nodes, index, next_index, 0, brick, origin, sizes, write_leaf)
     if mixed:
         _write_mixed_indices(blocks, mixed, width, len(materials))
+    if raw_density:
+        for start in range(0, mixed_count, 8192):
+            if not np.isfinite(blocks[start:min(start + 8192, mixed_count)]).all():
+                raise ValueError("VXB float fields must be finite")
     entity = Entity(np.zeros(3), np.eye(3), 0, len(roots), lower, upper)
     hierarchy = BrickHierarchy(sizes, nodes, mixed_origins)
     return SparseVolumeData([entity], coordinates.astype(np.int32), None,

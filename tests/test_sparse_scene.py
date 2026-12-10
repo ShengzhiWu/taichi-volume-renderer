@@ -56,6 +56,17 @@ class SparseSceneTest(unittest.TestCase):
                     else:
                         np.testing.assert_array_equal(image, reference)
 
+    def test_density_only_vxb_rejects_nonfinite_mixed_values(self):
+        fields = (MaterialField("density", "f32"),)
+        world = VxbScene(fields, None, (8,), {(0, 0, 0): ((.25,),) + ((0.,),) * 511})
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "nonfinite.vxb"
+            with patch("taichi_volume_renderer.vxb._pack_row",
+                       side_effect=lambda row, fields, layout: layout.pack(float("nan") if row[0] else 0.)):
+                save_vxb(path, world)
+            with self.assertRaisesRegex(ValueError, "VXB float fields must be finite"):
+                load_vxb_volume(path, density=.22)
+
     def test_point_light_shadows_stop_at_the_light(self):
         ti.init(arch=ti.cpu)
         self.addCleanup(ti.reset)
