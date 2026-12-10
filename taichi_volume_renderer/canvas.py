@@ -5,7 +5,7 @@ from numbers import Integral
 import numpy as np
 import taichi as ti
 from ._sparse_gaussian import gaussian_blur
-from ._sparse_store import Brick, BrickStore
+from ._sparse_store import Brick, BrickStore, _copy_rows
 from .math import compute_covariance_inv, rotation_matrix_to_quaternion, rotation_quaternion_to_matrix, quaternion_multiply
 from .materials import MaterialTable, normalize_material_row, validate_material_fields
 
@@ -670,8 +670,6 @@ def _paint(field: ti.template(), jobs: ti.types.ndarray(dtype=ti.i32, ndim=2),
                     for c in ti.static(range(field.n)):
                         value[c] = material[c]
                     value[soft] = density
-            elif ti.static(operation == "particles"):
-                value[soft] += ti.cast(data[j, slot], ti.f32)
             elif ti.static(operation == "hits"):
                 coverage = ti.cast(data[jobs[j, 2], voxel] <= jobs[j, 3], ti.f32)
             else:
@@ -738,16 +736,18 @@ def _sort_particle_bricks(
     width: ti.i32,
     stride: ti.i32,
 ):
-    # One stage of a bitonic sort. Compare XYZ directly to support the full coordinate range.
+    # Compare brick XYZ followed by the voxel slot to group equal hits.
     for pair in range(pairs):
         left = 2 * pair - pair % stride
         right = left + stride
-        a = _particle_brick_at(particles, left)
-        b = _particle_brick_at(particles, right)
+        first, second = left, right
         if left & width:
-            a, b = b, a
+            first, second = right, left
+        a = _particle_brick_at(particles, first)
+        b = _particle_brick_at(particles, second)
         if (a[0] > b[0] or (a[0] == b[0] and
-                (a[1] > b[1] or (a[1] == b[1] and a[2] > b[2])))):
+                (a[1] > b[1] or (a[1] == b[1] and
+                 (a[2] > b[2] or (a[2] == b[2] and particles[first, 3] > particles[second, 3])))))):
             for col in ti.static(range(4)):
                 value = particles[left, col]
                 particles[left, col] = particles[right, col]
@@ -772,24 +772,56 @@ def _find_particle_bricks(
 
 
 @ti.kernel
-def _count_sparse_particles(
-    counts: ti.types.ndarray(dtype=ti.i32, ndim=2),
+def _particle_brick_coordinates(
+    particles: ti.types.ndarray(dtype=ti.i32, ndim=2),
+    starts: ti.types.ndarray(dtype=ti.i32, ndim=1),
+    coordinates: ti.types.ndarray(dtype=ti.i32, ndim=2),
+):
+    for row, axis in coordinates:
+        coordinates[row, axis] = particles[starts[row], axis]
+
+
+@ti.func
+def _same_particle_voxel(particles: ti.template(), index, brick, slot):
+    return (_particle_brick_at(particles, index) == brick).all() and particles[index, 3] == slot
+
+
+@ti.kernel
+def _accumulate_sparse_particles(
+    field: ti.template(),
     particles: ti.types.ndarray(dtype=ti.i32, ndim=2),
     starts: ti.types.ndarray(dtype=ti.i32, ndim=1),
     end: ti.i32,
-    coordinates: ti.types.ndarray(dtype=ti.i32, ndim=2),
+    rows: ti.types.ndarray(dtype=ti.i32, ndim=1),
+    density: ti.template(),
 ):
-    for row, lane in ti.ndrange(counts.shape[0], 32):
+    for row, lane in ti.ndrange(rows.shape[0], 32):
+        target = rows[row]
         start = starts[row]
         brick = _particle_brick_at(particles, start)
-        if lane == 0:
-            for axis in ti.static(range(3)):
-                coordinates[row, axis] = brick[axis]
         i = start + lane
         while i < end:
             if (_particle_brick_at(particles, i) != brick).any():
                 break
-            ti.atomic_add(counts[row, particles[i, 3]], 1)
+            slot = particles[i, 3]
+            first_hit = i == start
+            if not first_hit:
+                first_hit = particles[i - 1, 3] != slot
+            if first_hit:
+                stop = i + 1
+                if stop < end:
+                    if _same_particle_voxel(particles, stop, brick, slot):
+                        low, high = stop + 1, end
+                        while low < high:
+                            middle = low + (high - low) // 2
+                            if _same_particle_voxel(particles, middle, brick, slot):
+                                low = middle + 1
+                            else:
+                                high = middle
+                        stop = low
+                value = field[target, slot]
+                value[density] += ti.cast(stop - i, ti.f32)
+                field[target, slot] = value
             i += 32
 
 
@@ -1029,15 +1061,19 @@ class SparseCanvas:
         self._store.transfer(rows, data)
         return {**changes, **dict(zip(raw, rows))}
 
+    def _reserve_paint_rows(self, specs, *, reuse):
+        old_rows = [self._leaf(root, slot) for root, slot, _ in specs]
+        reusable = [row if reuse and row is not None and row.uniform is None else None
+                    for row in old_rows]
+        reserved = iter(self._store.reserve(reusable.count(None)))
+        rows = [row if row is not None else next(reserved) for row in reusable]
+        return old_rows, rows
+
     def _paint_rows(self, specs, material, operation, *, data=None, links=None, low=(0, 0, 0), high=(0, 0, 0), soft=-1,
                     keep_empty=False, texture=None, texture_params=None, inverse_falloff=1.):
         if not specs:
             return ()
-        old_rows = [self._leaf(root, slot) for root, slot, _ in specs]
-        reusable = [row if row is not None and row.uniform is None and operation != "hits" else None
-                    for row in old_rows]
-        reserved = iter(self._store.reserve(reusable.count(None)))
-        rows = [row if row is not None else next(reserved) for row in reusable]
+        old_rows, rows = self._reserve_paint_rows(specs, reuse=operation != "hits")
         indexed = self.mode == "indexed"
         jobs = np.asarray([(old.row if old else -1, row.row, *args)
                            for old, row, (_, _, args) in zip(old_rows, rows, specs)], dtype=np.int32)
@@ -1358,11 +1394,20 @@ class SparseCanvas:
         starts = ti.ndarray(ti.i32, valid)
         count = _find_particle_bricks(particles, start, end, starts)
         coordinates = np.empty((count, 3), dtype=np.int32)
-        counts = ti.ndarray(ti.i32, (count, 512))
-        _count_sparse_particles(counts, particles, starts, end, coordinates)
+        _particle_brick_coordinates(particles, starts, coordinates)
         specs = [(*self._leaf_slot(*coord), ()) for coord in coordinates.tolist()]
-        rows = self._paint_rows(specs, self._air, "particles", data=counts, soft=density, keep_empty=True)
-        self._replace(specs, rows)
+        old_rows, rows = self._reserve_paint_rows(specs, reuse=True)
+        allocated = [(i, old.row if old is not None else 0, row.row)
+                     for i, (old, row) in enumerate(zip(old_rows, rows)) if old is not row]
+        if allocated:
+            pairs = np.array([(source, target) for _, source, target in allocated], dtype=np.int32)
+            _copy_rows(self._store.field, self._store.field, len(pairs), pairs, True)
+        row_ids = np.asarray([row.row for row in rows], dtype=np.int32)
+        _accumulate_sparse_particles(self._store.field, particles, starts, end, row_ids, density)
+        if self._changes is not None or self._import_layout is not None:
+            self._replace(specs, rows)
+        elif allocated:
+            self._replace([specs[i] for i, _, _ in allocated], [rows[i] for i, _, _ in allocated])
 
     def _replace(self, specs, rows):
         updates = [(root, slot, row) for (root, slot, _), row in zip(specs, rows)]
