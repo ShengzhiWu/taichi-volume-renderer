@@ -11,6 +11,7 @@ class Window:
     """Present Taichi pixels using Tk's native Windows window and input handling."""
 
     _KEYS = {"Escape": ti.GUI.ESCAPE, "Tab": ti.GUI.TAB, "ISO_Left_Tab": ti.GUI.TAB}
+    _MOUSE_BUTTONS = {1: ti.GUI.LMB, 2: ti.GUI.MMB}
 
     def __init__(self, title, resolution, resize=False, context_menu=()):
         self._root = tk.Tk()
@@ -35,8 +36,9 @@ class Window:
         self._root.bind("<KeyRelease>", self._key_release)
         self._root.bind("<FocusOut>", self._clear_input)
         self._view.bind("<Motion>", self._move_pointer)
-        self._view.bind("<ButtonPress-1>", self._mouse_press)
-        self._view.bind("<ButtonRelease-1>", self._mouse_release)
+        for button in self._MOUSE_BUTTONS:
+            self._view.bind(f"<ButtonPress-{button}>", self._mouse_press)
+            self._view.bind(f"<ButtonRelease-{button}>", self._mouse_release)
         self._root.bind("<MouseWheel>", self._scroll)
         if context_menu:
             self._menu = tk.Menu(self._root, tearoff=False)
@@ -71,11 +73,11 @@ class Window:
     def _mouse_press(self, event):
         self._root.focus_set()
         self._move_pointer(event)
-        self._keys.add(ti.GUI.LMB)
+        self._keys.add(self._MOUSE_BUTTONS[event.num])
 
     def _mouse_release(self, event):
         self._move_pointer(event)
-        self._keys.discard(ti.GUI.LMB)
+        self._keys.discard(self._MOUSE_BUTTONS[event.num])
 
     def _scroll(self, event):
         self._wheel.append(SimpleNamespace(delta=(0, event.delta)))

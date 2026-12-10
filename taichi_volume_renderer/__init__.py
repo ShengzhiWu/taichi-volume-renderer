@@ -160,6 +160,12 @@ class _OrbitScene:
         offset = -forward * backward_axis + right * right_axis + np.array([0.0, 0.0, up])
         self._target[None] = self._target[None].to_numpy() + offset * self._navigation_unit
 
+    def _pan_camera(self, rightward, upward):
+        backward, right = self._camera_axes()
+        height = self._fov[None] * self._viewport_fov_ratio * self.camera_distance * self._scale
+        offset = height * (rightward * right + upward * np.cross(backward, right))
+        self._target[None] = self._target[None].to_numpy() - offset
+
     def turn_camera(self, delta_phi, delta_theta):
         """Change the view direction while keeping the camera in place."""
         backward, _ = self._camera_axes()
@@ -549,7 +555,7 @@ class DisplayWindow():
         # Interaction
         self._orbit_controls = orbit_controls
         self.fly = False
-        self.mouse_pressed = False
+        self._drag_button = None
         self.cursor_start_pos = (-1, -1)
         self.camera_rotation_speed = 230.  # Unit: degree pre image width or height
         self.camera_zooming_speed = 0.0007
@@ -682,7 +688,7 @@ class DisplayWindow():
                         self.pixels = ti.Vector.ndarray(3, dtype=ti.f32, shape=resolution)
                         self.resolution = resolution
                         self.scene._viewport_fov_ratio = resolution[1] / max(resolution)
-                        self.mouse_pressed = False
+                        self._drag_button = None
 
             for event in gui.get_events(ti.GUI.WHEEL):
                 if enable_mouse_rotating:
@@ -690,17 +696,22 @@ class DisplayWindow():
 
             # Manage mouse events
             if enable_mouse_rotating:
-                if gui.is_pressed(ti.GUI.LMB):
-                    cursor_pos = gui.get_cursor_pos()
-                    if not self.mouse_pressed:
-                        self.mouse_pressed_event(cursor_pos)
-                        self.mouse_pressed = True
-                        self.cursor_start_pos = cursor_pos
-                    if self.cursor_start_pos[0] != cursor_pos[0] or self.cursor_start_pos[1] != cursor_pos[1]:
-                        self.mouse_drag_event(cursor_pos, (cursor_pos[0] - self.cursor_start_pos[0], cursor_pos[1] - self.cursor_start_pos[1]))
-                        self.cursor_start_pos = cursor_pos
-                else:
-                    self.mouse_pressed = False
+                button = (ti.GUI.MMB if gui.is_pressed(ti.GUI.MMB)
+                          else ti.GUI.LMB if gui.is_pressed(ti.GUI.LMB) else None)
+                if button is not None:
+                    cursor_pos = tuple(gui.get_cursor_pos())
+                    if button != self._drag_button:
+                        if button == ti.GUI.LMB:
+                            self.mouse_pressed_event(cursor_pos)
+                    elif cursor_pos != self.cursor_start_pos:
+                        dx = cursor_pos[0] - self.cursor_start_pos[0]
+                        dy = cursor_pos[1] - self.cursor_start_pos[1]
+                        if button == ti.GUI.MMB:
+                            self.scene._pan_camera(dx * self.resolution[0] / self.resolution[1], dy)
+                        else:
+                            self.mouse_drag_event(cursor_pos, (dx, dy))
+                    self.cursor_start_pos = cursor_pos
+                self._drag_button = button
 
             self._handle_keyboard(gui)
             if not gui.running:
