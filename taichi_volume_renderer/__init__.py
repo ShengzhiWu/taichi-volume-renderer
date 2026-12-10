@@ -645,7 +645,7 @@ class DisplayWindow():
             from ._tk_window import Window
 
             if context_menu is None:
-                context_menu = (("复制视角", self._copy_view), ("粘贴视角", self._paste_view))
+                context_menu = (("Copy View", self._copy_view), ("Paste View", self._paste_view))
             gui = Window(title, self.resolution, resize=resize, context_menu=context_menu)
         else:
             gui = ti.GUI(title, res=self.resolution)
