@@ -172,7 +172,7 @@ The VXB renderer follows the brick hierarchy declared in the file. Uniform brick
 
 ##### Sparse brick topology
 
-The sparse canvas stores its topology as an editable tree of brick references. Edits update existing dense rows in place and insert or remove children locally. In-memory animation commits copy the changed rows.
+The sparse canvas uses an editable tree to map spatial brick locations to rows in a GPU brick pool. Each dense row stores the 512 voxel values of one 8³ brick. `canvas.copy()` creates a separate tree and copies the voxel data into new rows in the same pool, so each canvas can be edited independently. Edits update existing dense rows in place and insert or remove children locally. In-memory animation commits copy the changed rows.
 
 The renderer uses two GPU lookup layouts.
 
