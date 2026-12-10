@@ -315,7 +315,7 @@ python -m examples.glass_brush.paint_cube_animation "path/to/output" --generate-
 
 The Python API defaults to point lighting. To use a directional light, pass the direction toward the source and its RGB intensity. For example, `directional_light=((0, 0, 1), (8, 8, 8))` gives white light from above. Set `ambient_light=(R, G, B)` to add unshadowed light. Its default is `(0, 0, 0)`.
 
-Lighting is sampled at voxel centers in mixed bricks and at brick centers in uniform bricks. The sparse renderer caches outgoing radiance after applying material color and adding emission. Its cache can use one channel for grayscale materials under white light without emission or caustics. Light rays advance three voxel widths per step by default.
+Lighting is sampled at voxel centers in mixed bricks and at brick centers in uniform bricks. The sparse renderer caches outgoing radiance after applying material color and adding emission. For a grayscale scene lit only by a directional light, set its RGB intensity components equal to use a single-channel cache automatically, provided emission and caustics are absent. This reduces GPU memory for cached radiance values to one third of the RGB cache. Light rays advance three voxel widths per step by default.
 
 The sparse CLI viewer defaults to an overhead directional light with RGB intensity `(8, 8, 8)`. Use `--light-type point` for point lighting, `--no-lighting` for uniform illumination, or `--ambient-light R G B` to set the ambient light.
 
