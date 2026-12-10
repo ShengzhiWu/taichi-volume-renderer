@@ -14,15 +14,13 @@ def value_field(count, channels, dtype=ti.f32, *, slots=512):
 
 
 @ti.kernel
-def _copy_rows(source: ti.template(), target: ti.template(), rows: ti.i32):
+def _copy_rows(source: ti.template(), target: ti.template(), rows: ti.i32,
+               pairs: ti.types.ndarray(dtype=ti.i32, ndim=2), mapped: ti.template()):
     for row, slot in ti.ndrange(rows, source.shape[1]):
-        target[row, slot] = source[row, slot]
-
-
-@ti.kernel
-def _copy_selected(field: ti.template(), pairs: ti.types.ndarray(dtype=ti.i32, ndim=2)):
-    for i, slot in ti.ndrange(pairs.shape[0], field.shape[1]):
-        field[pairs[i, 1], slot] = field[pairs[i, 0], slot]
+        source_row, target_row = row, row
+        if ti.static(mapped):
+            source_row, target_row = pairs[row, 0], pairs[row, 1]
+        target[target_row, slot] = source[source_row, slot]
 
 
 @ti.kernel
@@ -105,7 +103,7 @@ class BrickStore:
                 field = value_field(size, self.channels, ti.f32 if self.dtype == np.float32 else ti.u32,
                                     slots=self.slots)
             if capacity:
-                _copy_rows(self.field, field, self.end)
+                _copy_rows(self.field, field, self.end, np.empty((1, 2), np.int32), False)
             self.field = field
         reuse = min(count, len(self.free))
         indices = [self.free.pop() for _ in range(reuse)]
@@ -117,7 +115,8 @@ class BrickStore:
         sources = tuple(dict.fromkeys(rows))
         copies = dict(zip(sources, self.reserve(len(sources)))) if sources else {}
         if copies:
-            _copy_selected(self.field, np.asarray([(a.row, b.row) for a, b in copies.items()], np.int32))
+            pairs = np.asarray([(a.row, b.row) for a, b in copies.items()], np.int32)
+            _copy_rows(self.field, self.field, len(pairs), pairs, True)
             for source, target in copies.items():
                 target.uniform = source.uniform
         return copies

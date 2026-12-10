@@ -1,4 +1,4 @@
-from copy import copy
+from copy import copy, deepcopy
 from itertools import product
 from math import prod
 from numbers import Integral
@@ -918,13 +918,9 @@ class SparseCanvas:
             for child in tree.values():
                 yield from leaves(child) if isinstance(child, dict) else (child,)
 
-        def replace(tree):
-            return {key: replace(child) if isinstance(child, dict) else copies[child]
-                    for key, child in tree.items()}
-
         roots = self._roots
         copies = self._store.copy(leaves(roots))
-        return replace(roots)
+        return deepcopy(roots, {id(source): target for source, target in copies.items()})
 
     def _paint_value(self, material):
         if self.mode == "indexed":
