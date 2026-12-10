@@ -34,7 +34,7 @@ def _find_refraction(scene: ti.template(), origins: ti.types.ndarray(dtype=ti.ma
                         origins[photon] = pos
                         remaining[photon] = REFRACTIVE_MAX_STEPS - step
                         break
-                    if code != 0 and scene._materials[code].w > 0.:
+                    if code != 0 and scene._materials[code][ti.static(scene._materials.n - 1)] > 0.:
                         break
                 pos += direction * ti.max(.5, distance + .003)
 
@@ -77,7 +77,7 @@ def _trace(scene: ti.template(), origins: ti.types.ndarray(dtype=ti.math.vec3, n
                     code = scene._block_code(brick, voxel)
                 medium = scene._ior[code]
                 medium += dispersion * (medium - 1.)
-                occupied = code != 0 and scene._materials[code].w > 0.
+                occupied = code != 0 and scene._materials[code][ti.static(scene._materials.n - 1)] > 0.
                 if occupied and medium == ambient:
                     if refracted:
                         hits[photon] = ti.Vector([brick, voxel])

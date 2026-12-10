@@ -67,7 +67,8 @@ def _write_mixed_indices(blocks, mixed, width, material_count):
     blocks[list(indices)] = values
 
 
-def _load_bricks(read_roots, sizes, materials, columns, density, *, packed_indices, fields=None):
+def _load_bricks(read_roots, sizes, materials, columns, density, *, packed_indices, fields=None,
+                 density_only=False):
     indexed = materials is not None
     packed = indexed and packed_indices
     roots = []
@@ -82,8 +83,10 @@ def _load_bricks(read_roots, sizes, materials, columns, density, *, packed_indic
     brick_count = mixed_count + uniform_count
     channels = 4 if fields is None else len(fields)
     dtype = np.float32 if fields is None or all(field.type == "f32" for field in fields) else np.uint32
-    blocks = (np.empty((brick_count, 512), dtype=np.uint16) if indexed
-              else np.empty((brick_count, 512, channels), dtype=dtype))
+    if indexed or density_only:
+        blocks = np.empty((brick_count, 512), dtype=np.uint16 if indexed else dtype)
+    else:
+        blocks = np.empty((brick_count, 512, channels), dtype=dtype)
     width = (len(materials) - 1).bit_length() if indexed else 0
     nodes = np.empty((node_count, 3), dtype=np.int32)
     mixed_origins = np.empty((mixed_count, 3), dtype=np.int32)
@@ -117,6 +120,8 @@ def _load_bricks(read_roots, sizes, materials, columns, density, *, packed_indic
                 for c, field in enumerate(fields):
                     dtype_c = {"f32": np.float32, "i32": np.int32, "bool": np.uint32}[field.type]
                     blocks[row, :, c] = np.asarray(rows[..., c], dtype=dtype_c).view(np.uint32)
+        elif density_only:
+            blocks[row] = np.asarray(values, dtype=np.float32)[..., 0]
         else:
             rows = np.asarray(values, dtype=np.float32)
             _copy_rgba(blocks[row], rows, columns, density)
@@ -169,7 +174,8 @@ def _build_volume(fields, materials, sizes, camera, read_roots, density, *, pack
         data.player_pose = renderer_pose(camera)
         return data, fields, materials, camera
     columns, optics = renderer_materials(fields, materials, density)
-    data = _load_bricks(read_roots, sizes, materials, columns, density, packed_indices=packed_indices)
+    data = _load_bricks(read_roots, sizes, materials, columns, density, packed_indices=packed_indices,
+                        density_only=len(fields) == 1 and "density" in columns)
     data.player_pose = renderer_pose(camera)
     return data, *optics
 

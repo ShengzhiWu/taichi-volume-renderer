@@ -22,6 +22,40 @@ from taichi_volume_renderer.vxb_scene import build_vxb_frame, load_vxb_volume
 
 
 class SparseSceneTest(unittest.TestCase):
+    def test_density_only_vxb_uses_single_channel(self):
+        ti.init(arch=ti.cpu)
+        self.addCleanup(ti.reset)
+        fields = (MaterialField("density", "f32"),)
+        direct = VxbScene(fields, None, (8,), {
+            (0, 0, 0): ((.25,),) * 256 + ((0.,),) * 256,
+            (1, 0, 0): (.5,),
+        })
+        indexed = replace(direct, materials=((0.,), (.25,), (.5,)), bricks={
+            (0, 0, 0): (1,) * 256 + (0,) * 256,
+            (1, 0, 0): 2,
+        })
+        pixels = ti.Vector.field(3, ti.f32, shape=(24, 16))
+        reference = None
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "density.vxb"
+            for world, storage in ((direct, "direct"), (indexed, "indexed"),
+                                   (indexed, "direct"), (direct, "indexed")):
+                with self.subTest(file_indexed=world.materials is not None, storage=storage):
+                    save_vxb(path, world)
+                    scene = SparseScene.from_file(
+                        path, storage=storage, directional_light=((0., 0., 1.), (1., 1., 1.)),
+                    )
+                    self.assertEqual((scene._values if storage == "direct" else scene._materials).n, 1)
+                    self.assertEqual(scene._light_channels, 1)
+                    scene.update_light()
+                    scene.render(pixels)
+                    image = pixels.to_numpy()
+                    if reference is None:
+                        self.assertGreater(np.ptp(image), 0.)
+                        reference = image
+                    else:
+                        np.testing.assert_array_equal(image, reference)
+
     def test_point_light_shadows_stop_at_the_light(self):
         ti.init(arch=ti.cpu)
         self.addCleanup(ti.reset)

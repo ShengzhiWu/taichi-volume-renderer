@@ -632,17 +632,18 @@ class SparseScene(_OrbitScene):
 
     def _load_palette(self, palette, gamma, fields=None, packed=None):
         palette = np.asarray(palette, dtype=np.float32)
-        if palette.shape != (65536, 4) or not np.all(np.isfinite(palette)) or np.any(palette < 0):
-            raise ValueError("materials must be a finite, nonnegative (65536, 4) RGB-density array")
-        if gamma != 1.0:
+        if palette.shape not in ((65536, 1), (65536, 4)) or not np.all(np.isfinite(palette)) or np.any(palette < 0):
+            raise ValueError("materials must be a finite, nonnegative (65536, 1) density or (65536, 4) RGB-density array")
+        channels = palette.shape[1]
+        if gamma != 1.0 and channels == 4:
             palette = palette.copy()
             palette[:, :3] = apply_rgb_gamma(palette[:, :3], gamma)
-        self._gray_materials = bool(np.all(palette[:, :3] == palette[:, :1]))
+        self._gray_materials = bool(channels == 1 or np.all(palette[:, :3] == palette[:, :1]))
         tree = None
         if fields is None:
-            self._materials = ti.Vector.field(4, ti.f32, shape=65536)
+            self._materials = ti.Vector.field(channels, ti.f32, shape=65536)
         else:
-            self._materials = ti.Vector.field(4, ti.f32)
+            self._materials = ti.Vector.field(channels, ti.f32)
             fields.dense(ti.i, 65536).place(self._materials)
             tree = fields.finalize()
             self._blocks.from_numpy(packed)
@@ -667,7 +668,10 @@ class SparseScene(_OrbitScene):
             if not self._direct:
                 if not np.all(np.isfinite(blocks)) or np.any(blocks < 0):
                     raise ValueError("Voxel values must be finite and nonnegative")
+                density_only = blocks.ndim == 2
                 blocks, materials = index_brick_values(blocks)
+                if density_only:
+                    materials = materials[:, 3:]
                 indexed_input = True
 
         if indexed_input:
@@ -679,7 +683,7 @@ class SparseScene(_OrbitScene):
             indexed_tree = self._load_palette(palette, gamma, fields, packed)
 
             if self._direct:
-                self._value_channels = 4
+                self._value_channels = self._materials.n
                 self._values = value_field(self.brick_count, self._value_channels)
                 self._expand_indexed_voxels()
                 ti.sync()
@@ -973,7 +977,12 @@ class SparseScene(_OrbitScene):
         else:
             code = self._block_code(brick, voxel)
             if code != 0:
-                sample = self._materials[code]
+                if ti.static(self._materials.n == 1):
+                    sample.w = self._materials[code][0]
+                    if ti.static(with_color):
+                        sample.xyz = ti.Vector([1., 1., 1.])
+                else:
+                    sample = self._materials[code]
         return sample
 
     @ti.func

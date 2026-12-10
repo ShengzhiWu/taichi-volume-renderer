@@ -135,8 +135,12 @@ def renderer_materials(fields, materials, density):
     palette = indices = normals = emission = None
     if indexed:
         rows = np.asarray(materials, dtype=np.float32)
-        palette = np.zeros((65536, 4), dtype=np.float32)
-        _copy_rgba(palette[1:len(rows)], rows[1:], columns, density)
+        if len(fields) == 1 and "density" in columns:
+            palette = np.zeros((65536, 1), dtype=np.float32)
+            palette[1:len(rows)] = rows[1:]
+        else:
+            palette = np.zeros((65536, 4), dtype=np.float32)
+            _copy_rgba(palette[1:len(rows)], rows[1:], columns, density)
         if "ior" in columns:
             indices = np.ones(65536, dtype=np.float32)
             indices[1:len(rows)] = rows[1:, columns["ior"]]
