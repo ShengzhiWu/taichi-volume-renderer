@@ -736,18 +736,16 @@ def _sort_particle_bricks(
     width: ti.i32,
     stride: ti.i32,
 ):
-    # Compare brick XYZ followed by the voxel slot to group equal hits.
+    # Compare XYZ directly to support the full coordinate range.
     for pair in range(pairs):
         left = 2 * pair - pair % stride
         right = left + stride
-        first, second = left, right
+        a = _particle_brick_at(particles, left)
+        b = _particle_brick_at(particles, right)
         if left & width:
-            first, second = right, left
-        a = _particle_brick_at(particles, first)
-        b = _particle_brick_at(particles, second)
+            a, b = b, a
         if (a[0] > b[0] or (a[0] == b[0] and
-                (a[1] > b[1] or (a[1] == b[1] and
-                 (a[2] > b[2] or (a[2] == b[2] and particles[first, 3] > particles[second, 3])))))):
+                (a[1] > b[1] or (a[1] == b[1] and a[2] > b[2])))):
             for col in ti.static(range(4)):
                 value = particles[left, col]
                 particles[left, col] = particles[right, col]
@@ -781,19 +779,13 @@ def _particle_brick_coordinates(
         coordinates[row, axis] = particles[starts[row], axis]
 
 
-@ti.func
-def _same_particle_voxel(particles: ti.template(), index, brick, slot):
-    return (_particle_brick_at(particles, index) == brick).all() and particles[index, 3] == slot
-
-
 @ti.kernel
 def _accumulate_sparse_particles(
-    field: ti.template(),
+    density: ti.template(),
     particles: ti.types.ndarray(dtype=ti.i32, ndim=2),
     starts: ti.types.ndarray(dtype=ti.i32, ndim=1),
     end: ti.i32,
     rows: ti.types.ndarray(dtype=ti.i32, ndim=1),
-    density: ti.template(),
 ):
     for row, lane in ti.ndrange(rows.shape[0], 32):
         target = rows[row]
@@ -803,25 +795,7 @@ def _accumulate_sparse_particles(
         while i < end:
             if (_particle_brick_at(particles, i) != brick).any():
                 break
-            slot = particles[i, 3]
-            first_hit = i == start
-            if not first_hit:
-                first_hit = particles[i - 1, 3] != slot
-            if first_hit:
-                stop = i + 1
-                if stop < end:
-                    if _same_particle_voxel(particles, stop, brick, slot):
-                        low, high = stop + 1, end
-                        while low < high:
-                            middle = low + (high - low) // 2
-                            if _same_particle_voxel(particles, middle, brick, slot):
-                                low = middle + 1
-                            else:
-                                high = middle
-                        stop = low
-                value = field[target, slot]
-                value[density] += ti.cast(stop - i, ti.f32)
-                field[target, slot] = value
+            ti.atomic_add(density[target, particles[i, 3]], 1.)
             i += 32
 
 
@@ -1403,7 +1377,7 @@ class SparseCanvas:
             pairs = np.array([(source, target) for _, source, target in allocated], dtype=np.int32)
             _copy_rows(self._store.field, self._store.field, len(pairs), pairs, True)
         row_ids = np.asarray([row.row for row in rows], dtype=np.int32)
-        _accumulate_sparse_particles(self._store.field, particles, starts, end, row_ids, density)
+        _accumulate_sparse_particles(self._store.field.get_scalar_field(density), particles, starts, end, row_ids)
         if self._changes is not None or self._import_layout is not None:
             self._replace(specs, rows)
         elif allocated:

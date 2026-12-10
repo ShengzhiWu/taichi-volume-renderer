@@ -13,6 +13,7 @@
 - Use the quickest test that can answer the question. When multiple cases exercise materially similar behavior, test one representative case unless the user explicitly requests broader coverage.
 - For any low-risk operation, skip separate verification by default. Stop when the operation result confirms completion. If completion is unclear, use the quickest targeted check that can confirm it. For example, check the destination listing after organizing files, review the edited text after changing documentation, or confirm that video assembly succeeded and produced the output. Investigate specific failures or discrepancies as needed, and perform additional verification when the user explicitly requests it.
 - When optimizing performance, benchmark the smallest complete workflow that contains every stage being optimized. Keep the workload, input, and output requirements fixed across comparisons, and exclude unrelated work from the benchmark.
+- When refactoring, avoid indirect or inefficient implementations whose sole purpose is to reproduce the previous implementation's floating-point rounding.
 - Use placeholder paths in all command examples in the repository. Omit actual filenames of local test scenes.
 - Keep Markdown prose on one source line per paragraph. Insert line breaks only when they carry meaning, and let the Markdown renderer handle visual wrapping.
 - Create Git branches or worktrees only when the user explicitly requests their creation.
