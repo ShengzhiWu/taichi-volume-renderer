@@ -135,13 +135,18 @@ class SparseScene(_OrbitScene):
         return self._canvas._fork()
 
     @classmethod
-    def from_canvas(cls, canvas, *, saved_camera=None, caustics=True, caustic_photon_density=None, **options):
-        """Render a snapshot with its own GPU voxel rows."""
+    def from_canvas(cls, canvas, *, copy=False, saved_camera=None, caustics=True, caustic_photon_density=None, **options):
+        """Borrow the canvas's GPU rows, or render an independent snapshot with copy=True.
+
+        Keep a borrowed canvas unchanged for the lifetime of the scene.
+        """
+        canvas._require_active()
         if canvas._import_layout is not None and not canvas_layout(canvas).valid_optical_values:
             raise ValueError("Direct optical values must be finite and nonnegative")
-        canvas = canvas._fork()
+        if copy:
+            canvas = canvas._fork()
         optics, schema = cls._canvas_materials(canvas, options)
-        data = canvas_layout(canvas)
+        data = canvas_layout(canvas, compact=not copy and canvas._import_layout is not None)
         if saved_camera is not None:
             data = replace(data, player_pose=renderer_pose(saved_camera))
         scene = cls._from_vxb_data(data, *optics, caustics, caustic_photon_density,
