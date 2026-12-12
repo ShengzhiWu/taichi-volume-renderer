@@ -219,6 +219,8 @@ Note that these drawing methods fundamentally differ from traditional 3D mesh cr
 
 See `examples/canvas.py` for drawing on dense fields.
 
+`draw_particles(density, voxels, shape=shape)` adds one per hit at integer XYZ voxel indices in a Taichi `i32` ndarray of shape `(N, 3)`. The shape defaults to the density field's dimensions, and out-of-bounds rows are ignored. Pass floating-point positions with `draw_particles(density, positions, antialias=True)` to use antialiased splatting. In single-voxel mode, an optional color field accumulates density-weighted RGB. Divide that field by density after the last batch to obtain mean colors.
+
 ![canvas](images/canvas.jpg)
 
 #### Sparse

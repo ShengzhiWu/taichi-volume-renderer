@@ -433,8 +433,8 @@ def _draw_identical_particles_scalar_kernel(
     particles_taichi: ti.template(),  # type: ignore
     density: float
 ):
-    for point in particles_taichi:
-        _draw_point_scalar(field_taichi, point, density)
+    for row in range(particles_taichi.shape[0]):
+        _draw_point_scalar(field_taichi, particles_taichi[row], density)
 
 @ti.kernel
 def _draw_particles_scalar_kernel(
@@ -453,8 +453,8 @@ def _draw_identical_particles_kernel(  # Draw particles with single color and de
     density: float,
     color: ti.math.vec3  # type: ignore
 ):
-    for point in particles_taichi:
-        _draw_point(smoke_density_taichi, smoke_color_taichi, point, density, color)
+    for row in range(particles_taichi.shape[0]):
+        _draw_point(smoke_density_taichi, smoke_color_taichi, particles_taichi[row], density, color)
 
 @ti.kernel
 def _draw_particles_kernel(  # Draw particles (Anti-aliasing)
@@ -482,13 +482,74 @@ def is_vector(a):
                 return True
     return False
 
-def draw_particles(  # Draw particles (Anti-aliasing)
+@ti.kernel
+def _accumulate_voxel_particles(
+    density: ti.template(), voxels: ti.types.ndarray(dtype=ti.i32, ndim=2),
+    shape: ti.math.ivec3, color_sum: ti.template(), density_values: ti.template(),
+    color_values: ti.template(), uniform_density: ti.f32, uniform_color: ti.math.vec3,
+    has_color: ti.template(), per_particle_density: ti.template(), per_particle_color: ti.template(),
+):
+    for row in range(voxels.shape[0]):
+        voxel = ti.Vector([voxels[row, axis] for axis in ti.static(range(3))])
+        if (voxel >= 0).all() and (voxel < shape).all():
+            weight = uniform_density
+            if ti.static(per_particle_density):
+                weight = density_values[row]
+            density[voxel] += weight
+            if ti.static(has_color):
+                color = uniform_color
+                if ti.static(per_particle_color):
+                    color = color_values[row]
+                color_sum[voxel] += weight * color
+
+
+def draw_particles(
     smoke_density_taichi,
     particles,
     smoke_color_taichi=None,
     densities=1.,
     colors=[1, 1, 1],
+    *,
+    antialias=False,
+    shape=None,
 ):
+    """Draw particles into dense Taichi fields.
+
+    By default, particles are XYZ rows in a Taichi i32 ndarray of shape
+    (N, 3). Each valid row atomically adds its density to one voxel and,
+    with a color field, adds density times RGB to the color sum. Divide
+    the color sum by density after all batches to obtain mean RGB.
+    Color and density inputs can be constant or per-particle Taichi
+    fields. Out-of-bounds rows are ignored. Pass antialias=True to
+    splat floating-point positions using the antialiased drawing path.
+    """
+    if not antialias:
+        if (not isinstance(particles, ti.lang._ndarray.ScalarNdarray) or particles.dtype != ti.i32
+                or len(particles.shape) != 2 or particles.shape[1] != 3):
+            raise ValueError("Expected a Taichi i32 ndarray of shape (N, 3)")
+        field_shape = smoke_density_taichi.shape
+        shape = np.asarray(field_shape if shape is None else shape)
+        if (len(field_shape) != 3 or shape.shape != (3,) or shape.dtype.kind not in "iu"
+                or np.any(shape <= 0) or np.any(shape > field_shape)):
+            raise ValueError("Expected three positive voxel dimensions within the density field")
+        if smoke_color_taichi is not None and smoke_color_taichi.shape != field_shape:
+            raise ValueError("Expected matching density and color field shapes")
+        density_values = densities if isinstance(densities, ti.Field) else None
+        color_values = colors if isinstance(colors, ti.Field) else None
+        for values in (density_values, color_values if smoke_color_taichi is not None else None):
+            if values is not None and values.shape != (particles.shape[0],):
+                raise ValueError("Expected one field entry per particle")
+        uniform_density = float(densities) if density_values is None else 0.
+        uniform_color = (ti.Vector(list(colors)) if smoke_color_taichi is not None and color_values is None
+                         else ti.Vector([0., 0., 0.]))
+        if particles.shape[0]:
+            _accumulate_voxel_particles(smoke_density_taichi, particles, ti.Vector(shape.tolist()),
+                                        smoke_color_taichi, density_values, color_values, uniform_density,
+                                        uniform_color, smoke_color_taichi is not None, density_values is not None,
+                                        color_values is not None)
+        return
+    if shape is not None:
+        raise ValueError("shape is only supported for single-voxel accumulation")
     if not isinstance(particles, ti.Field):
         particles_numpy = particles
         particles = ti.Vector.field(3, dtype=ti.f32, shape=particles.shape[:-1])
