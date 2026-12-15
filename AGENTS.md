@@ -30,7 +30,7 @@
 - Before implementing any substantial change that the user's wording does not explicitly include, report it separately and obtain explicit confirmation. This applies even when you judge the change to be an inevitable consequence of the request. Describe the change, why you believe it is required, and its expected effects.
 - If a dependency, file, repository, tool, or entry point needed for the requested workflow is missing or cannot be located, tell the user explicitly what is missing and which step it blocks before proceeding with any fallback. Label any fallback result clearly and state which requested step still needs to be completed or verified.
 - Run `git commit`, `git commit --amend`, or `git push` only when the user explicitly requests that specific operation.
-- Write commit subjects as `<type>: <summary>`. Use a lowercase type that matches the change, such as `feat`, `docs`, `perf`, `chore`, or `fix`.
+- Write commit subjects as `<type>: <summary>`. Use a lowercase type that matches the change, such as `feat`, `docs`, `perf`, `chore`, or `fix`. Summarize the main change so readers can tell what the commit does. Omit unchanged behavior and capabilities, including existing functionality used by the change.
 - Whenever the user asks for a commit, include any current changes to `AGENTS.md` in that same commit.
 - Use the project defaults unless the user requests a different value or there is a concrete reason to override a default. State the reason when you choose an override.
 - Save output images as JPEG at 80% quality by default unless the user requests a different format or quality.
