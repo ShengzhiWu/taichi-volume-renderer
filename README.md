@@ -436,6 +436,8 @@ The window backend affects how quickly the app responds to keyboard and mouse in
 
 The sparse command-line viewer defaults to Vulkan and GGUI. Use `--no-ggui` to select the standard window, which is Tk on Windows. Choosing a non-Vulkan compute backend also selects the standard window. In Python, use the `ggui` argument to `DisplayWindow.show()` to select the window backend.
 
+As of December 2026, Taichi's public GGUI Python API exposes neither mouse-wheel events nor editable text fields. The Vulkan + GGUI viewer therefore lacks wheel zoom and text entry.
+
 Set `gamma` in Python or use `--gamma` on the sparse command line to adjust material colors. For half-voxel camera steps, set `ray_tracing_step_size_factor=0.5` for dense scenes or `step_length=0.5` for sparse fixed-step marching in Python. The sparse command-line equivalent is `--step 0.5`. Sparse interface refraction also uses this step as the reference length for opacity across uniform bricks.
 
 Select a [refraction mode](#refraction) with `refraction_mode="gradient"` or `refraction_mode="interface"` in Python. The sparse command line accepts `--refraction-mode gradient` or `--refraction-mode interface`. See [Lighting](#lighting) for light controls.
