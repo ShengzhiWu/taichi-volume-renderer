@@ -46,7 +46,7 @@ class Window:
             return self._window_size
         return None
 
-    def get_events(self, key):
+    def take_scroll_deltas(self):
         # GGUI's Python event API does not expose wheel events.
         return ()
 

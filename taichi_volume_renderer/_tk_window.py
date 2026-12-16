@@ -1,5 +1,4 @@
 from time import perf_counter, sleep
-from types import SimpleNamespace
 import tkinter as tk
 from tkinter import messagebox
 
@@ -8,13 +7,17 @@ import taichi as ti
 
 
 class Window:
-    """Present Taichi pixels using Tk's native Windows window and input handling."""
+    """Present Taichi pixels in a Tk window."""
 
-    _KEYS = {"Escape": ti.GUI.ESCAPE, "Tab": ti.GUI.TAB, "ISO_Left_Tab": ti.GUI.TAB}
-    _MOUSE_BUTTONS = {1: ti.GUI.LMB, 2: ti.GUI.MMB}
+    _KEYS = {"Escape": ti.ui.ESCAPE, "Tab": ti.ui.TAB, "ISO_Left_Tab": ti.ui.TAB}
 
     def __init__(self, title, resolution, resize=False, context_menu=()):
         self._root = tk.Tk()
+        self._windowing_system = self._root.tk.call("tk", "windowingsystem")
+        classic_tk = tk.TkVersion < 8.7
+        middle, right = (3, 2) if classic_tk and self._windowing_system == "aqua" else (2, 3)
+        self._mouse_buttons = {1: ti.ui.LMB, middle: ti.ui.MMB}
+        self._wheel_scale = 120 if classic_tk and self._windowing_system == "aqua" else 1
         self._root.title(title)
         self._title = title
         width, height = resolution
@@ -36,15 +39,20 @@ class Window:
         self._root.bind("<KeyRelease>", self._key_release)
         self._root.bind("<FocusOut>", self._clear_input)
         self._view.bind("<Motion>", self._move_pointer)
-        for button in self._MOUSE_BUTTONS:
+        for button in self._mouse_buttons:
             self._view.bind(f"<ButtonPress-{button}>", self._mouse_press)
             self._view.bind(f"<ButtonRelease-{button}>", self._mouse_release)
         self._root.bind("<MouseWheel>", self._scroll)
+        if classic_tk and self._windowing_system == "x11":
+            self._root.bind("<Button-4>", lambda event: self._wheel.append((0, 120)))
+            self._root.bind("<Button-5>", lambda event: self._wheel.append((0, -120)))
         if context_menu:
             self._menu = tk.Menu(self._root, tearoff=False)
             for label, action in context_menu:
                 self._menu.add_command(label=label, command=lambda action=action: action(self))
-            self._root.bind("<Button-3>", self._open_context_menu)
+            self._root.bind(f"<Button-{right}>", self._open_context_menu)
+            if self._windowing_system == "aqua":
+                self._view.bind("<Control-Button-1>", self._open_context_menu)
 
         self.running = True
         self._keys = set()
@@ -73,14 +81,14 @@ class Window:
     def _mouse_press(self, event):
         self._root.focus_set()
         self._move_pointer(event)
-        self._keys.add(self._MOUSE_BUTTONS[event.num])
+        self._keys.add(self._mouse_buttons[event.num])
 
     def _mouse_release(self, event):
         self._move_pointer(event)
-        self._keys.discard(self._MOUSE_BUTTONS[event.num])
+        self._keys.discard(self._mouse_buttons[event.num])
 
     def _scroll(self, event):
-        self._wheel.append(SimpleNamespace(delta=(0, event.delta)))
+        self._wheel.append((0, event.delta * self._wheel_scale))
 
     def _open_context_menu(self, event):
         self._clear_input(event)
@@ -117,13 +125,12 @@ class Window:
             return self._window_size
         return None
 
-    def get_events(self, key):
-        if key == ti.GUI.WHEEL:
-            events, self._wheel = self._wheel, []
-            yield from events
+    def take_scroll_deltas(self):
+        deltas, self._wheel = self._wheel, []
+        return deltas
 
     def is_pressed(self, key):
-        if key == ti.GUI.SHIFT:
+        if key == ti.ui.SHIFT:
             return "shift_l" in self._keys or "shift_r" in self._keys
         return key in self._keys
 

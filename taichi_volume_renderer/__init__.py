@@ -1,5 +1,4 @@
 import json
-import sys
 from time import perf_counter
 
 import numpy as np
@@ -591,10 +590,10 @@ class DisplayWindow():
         now = perf_counter()
         duration = min(now - self._last_frame, 0.1)
         self._last_frame = now
-        if gui.is_pressed(ti.GUI.ESCAPE):
+        if gui.is_pressed(ti.ui.ESCAPE):
             gui.running = False
             return
-        tab = gui.is_pressed(ti.GUI.TAB)
+        tab = gui.is_pressed(ti.ui.TAB)
         if self._orbit_controls and tab and not self._tab_pressed:
             self.fly = not self.fly
         self._tab_pressed = tab
@@ -608,7 +607,7 @@ class DisplayWindow():
         right = int(gui.is_pressed("d")) - int(gui.is_pressed("a"))
         up = int(gui.is_pressed("e")) - int(gui.is_pressed("q"))
         if forward or right or up:
-            speed = 640.0 if gui.is_pressed(ti.GUI.SHIFT) else 120.0
+            speed = 640.0 if gui.is_pressed(ti.ui.SHIFT) else 120.0
             distance = speed * duration
             self.scene.move_camera(2.5 * forward * distance, right * distance, up * distance)
     
@@ -632,8 +631,7 @@ class DisplayWindow():
         self._update_lighting()
         self._last_frame = perf_counter()
 
-        native_window = ggui or sys.platform == "win32"
-        resize = native_window and (image_process is None if resize is None else resize)
+        resize = image_process is None if resize is None else resize
         render = self.scene.render
         if resize or ggui:
             render = self.scene._make_render(
@@ -647,66 +645,62 @@ class DisplayWindow():
             from ._ggui_window import Window
 
             gui = Window(title, self.resolution)
-        elif native_window:
+        else:
             from ._tk_window import Window
 
             if context_menu is None:
                 context_menu = (("Copy View", self._copy_view), ("Paste View", self._paste_view))
             gui = Window(title, self.resolution, resize=resize, context_menu=context_menu)
-        else:
-            gui = ti.GUI(title, res=self.resolution)
         if resize or self.scene._long_edge_fov:
             self.scene._viewport_fov_ratio = self.resolution[1] / max(self.resolution)
             if self.scene._custom_fov:
                 self.scene._fov[None] /= self.scene._viewport_fov_ratio
         try:
-            self._show_loop(gui, native_window, resize, render, update_light_each_step, callback,
+            self._show_loop(gui, resize, render, update_light_each_step, callback,
                             image_process, enable_mouse_rotating)
         finally:
             if self.scene._custom_fov:
                 self.scene._fov[None] *= self.scene._viewport_fov_ratio
             self.scene._viewport_fov_ratio = 1.0
-            if native_window:
-                gui.close()
+            gui.close()
 
     def _update_lighting(self):
         self.scene.update_light()
         if hasattr(self.scene, "update_caustics"):
             self.scene.update_caustics()
 
-    def _show_loop(self, gui, native_window, resize, render, update_light_each_step, callback,
+    def _show_loop(self, gui, resize, render, update_light_each_step, callback,
                    image_process, enable_mouse_rotating):
         iteration = 0
         while gui.running:
-            if native_window:
-                gui.poll_events()
-                if not gui.running:
-                    break
-                if resize:
-                    resolution = gui.take_resize()
-                    if resolution is not None and resolution != self.resolution:
-                        self.pixels = ti.Vector.ndarray(3, dtype=ti.f32, shape=resolution)
-                        self.resolution = resolution
-                        self.scene._viewport_fov_ratio = resolution[1] / max(resolution)
-                        self._drag_button = None
+            gui.poll_events()
+            if not gui.running:
+                break
+            if resize:
+                resolution = gui.take_resize()
+                if resolution is not None and resolution != self.resolution:
+                    self.pixels = ti.Vector.ndarray(3, dtype=ti.f32, shape=resolution)
+                    self.resolution = resolution
+                    self.scene._viewport_fov_ratio = resolution[1] / max(resolution)
+                    self._drag_button = None
 
-            for event in gui.get_events(ti.GUI.WHEEL):
+            for delta in gui.take_scroll_deltas():
                 if enable_mouse_rotating:
-                    self.mouse_wheel_event(event.delta)
+                    self.mouse_wheel_event(delta)
 
             # Manage mouse events
             if enable_mouse_rotating:
-                button = (ti.GUI.MMB if gui.is_pressed(ti.GUI.MMB)
-                          else ti.GUI.LMB if gui.is_pressed(ti.GUI.LMB) else None)
+                button = (ti.ui.MMB if gui.is_pressed(ti.ui.MMB)
+                          else ti.ui.LMB if gui.is_pressed(ti.ui.LMB) else None)
                 if button is not None:
                     cursor_pos = tuple(gui.get_cursor_pos())
                     if button != self._drag_button:
-                        if button == ti.GUI.LMB:
+                        if button == ti.ui.LMB:
                             self.mouse_pressed_event(cursor_pos)
                     elif cursor_pos != self.cursor_start_pos:
                         dx = cursor_pos[0] - self.cursor_start_pos[0]
                         dy = cursor_pos[1] - self.cursor_start_pos[1]
-                        if button == ti.GUI.MMB:
+                        if button == ti.ui.MMB:
                             self.scene._pan_camera(dx * self.resolution[0] / self.resolution[1], dy)
                         else:
                             self.mouse_drag_event(cursor_pos, (dx, dy))

@@ -1,8 +1,8 @@
-# In most cases, you don't need to care the code in this script, which has been encapsulated in higher-level functions. See example.py.
+"""Build a dense scene directly and display it in the viewer."""
 
 import numpy as np
 import taichi as ti
-from taichi_volume_renderer import Scene
+from taichi_volume_renderer import DisplayWindow, Scene
 
 ti.init(arch=ti.gpu)
 
@@ -42,42 +42,4 @@ scene = Scene(
     point_lights_pos_taichi=point_lights_pos_taichi,
     point_lights_intensity_taichi=point_lights_intensity_taichi)
 
-print(scene.get_vertical_field_of_view())
-
-# Window
-res = (720, 720)
-pixels = ti.Vector.field(3, dtype=ti.f32, shape=res)
-
-# Interaction
-mouse_pressed = False
-cursor_start_pos = (-1, -1)
-camera_rotation_speed = 230.
-    
-def mouse_pressed_event(pos):
-    pass
-
-def mouse_drag_event(pos, pos_delta):
-    scene.set_camera_phi(scene.get_camera_phi() - pos_delta[0] * camera_rotation_speed)
-    scene.set_camera_theta(scene.get_camera_theta() - pos_delta[1] * camera_rotation_speed)
-
-scene.update_light()  # Calculate light and shadow
-
-gui = ti.GUI("Render", res=res)
-while not gui.get_event(ti.GUI.ESCAPE, ti.GUI.EXIT):
-    # scene.update_light()  # If need recalculate light and shadow, uncomment this line.
-    scene.render(pixels)
-    gui.set_image(pixels)
-    gui.show()
-
-    # Manage mouse events
-    if gui.is_pressed(ti.GUI.LMB):
-        cursor_pos = gui.get_cursor_pos()
-        if not mouse_pressed:
-            mouse_pressed_event(cursor_pos)
-            mouse_pressed = True
-            cursor_start_pos = cursor_pos
-        if cursor_start_pos[0] != cursor_pos[0] or cursor_start_pos[1] != cursor_pos[1]:
-            mouse_drag_event(cursor_pos, (cursor_pos[0] - cursor_start_pos[0], cursor_pos[1] - cursor_start_pos[1]))
-            cursor_start_pos = cursor_pos
-    else:
-        mouse_pressed = False
+DisplayWindow.from_scene(scene, resolution=(720, 720), orbit_controls=True).show()

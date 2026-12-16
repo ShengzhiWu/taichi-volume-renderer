@@ -33,7 +33,7 @@ def main():
     display.add_argument("--ggui", dest="ggui", action="store_true",
                          help="Display GPU textures in a Vulkan GGUI window (default)")
     display.add_argument("--no-ggui", dest="ggui", action="store_false",
-                         help="Use the standard window (Tk on Windows)")
+                         help="Use the Tkinter window")
     parser.set_defaults(ggui=None)
     parser.add_argument("--resolution", nargs=2, type=int, default=(1280, 720),
                         metavar=("WIDTH", "HEIGHT"))
