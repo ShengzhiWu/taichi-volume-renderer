@@ -285,6 +285,8 @@ smoke.draw_stamps([(0, 0, 0), (8, 0, 0)], 10., [0.3, 0.2], material=(0.,),
                   texture=stamp_texture, texture_params=[4., 0.25], texture_bound=0.25)
 ```
 
+The [cloud example](examples/cloud.py) uses textured stamps to paint a cloud. Run it with `python -m examples.cloud`.
+
 Use `SparseScene.from_canvas(smoke)` or `SparseScene.iter_canvas_frames(animation)` to render using the existing Taichi voxel rows. Use `canvas.to_vxb_scene()` to export voxel values to the host.
 
 `SparseCanvas.from_file(path)` opens VXB, CXW, or VDB as editable GPU bricks. Pass `frame=` to select a VXB animation frame, or use `SparseCanvas.iter_vxb_frames(path)` to obtain editable frames in order. Use `SparseScene.from_canvas(canvas)` to render after editing. Imported positions are entity-local voxel coordinates. For a scene with multiple transformed entities, edit each canvas through `canvas.layers`. To render a file directly, use `SparseScene.from_file(path)` or `DisplayWindow.from_file(path)`.
