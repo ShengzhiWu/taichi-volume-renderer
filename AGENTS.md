@@ -5,6 +5,7 @@
 - Record only general rules in this file. Keep case-specific rules out of this file.
 - Keep design rules for library tools, algorithms, and software behavior in this section, even when they affect scene data or rendered images. Reserve Scene Design for rules about the content and appearance of individual scenes.
 - For questions or investigation requests, inspect and report your findings. Changes to files, code, or project state require an explicit user request.
+- If a requested change would make the code or documentation worse and appears to rest on a mistaken premise, explain the premise, the relevant evidence, and the expected impact. Ask the user to confirm before making the change.
 - Interpret a question about a scene's resolution as asking for the model's resolution. Answer only with the model's resolution.
 - When the user asks to open an interactive window to inspect a model, use this project's interactive renderer window.
 - When the user asks to add a feature, parameter, keyboard shortcut, or anything else, first check the repository for an identical or similar implementation. If one exists, tell the user where to find it, how to use it, and how it differs from the request. Avoid adding duplicates.
