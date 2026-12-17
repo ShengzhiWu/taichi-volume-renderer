@@ -428,14 +428,12 @@ Continuous distribution of refractive indices is supported, allowing simulating 
 
 The window backend affects input responsiveness and frame rate. We compared the backends using the same scene on Windows.
 
-| Window backend | Observed behavior on Windows |
-| --- | --- |
-| GGUI | Responsive interaction and about three times Tk's frame rate in testing. |
-| Tk | Responsive interaction, with additional overhead from copying frames to the CPU. |
+| Window backend | Observed behavior on Windows | Input and widgets | Best suited for |
+| --- | --- | --- | --- |
+| GGUI (with Vulkan) (default) | Responsive interaction and about **three times Tk's frame rate** in testing. | Provides panels, buttons, sliders, and checkboxes. Mouse-wheel events, editable text fields, and context menus are unavailable (Dec. 2026). | General-purpose viewing. |
+| Tk | Responsive interaction, with additional overhead from copying frames to the CPU. | **Covers nearly all common widgets** and interactions and makes it easy to build custom widgets. | Applications with complex interaction requirements. |
 
 The sparse command-line viewer defaults to Vulkan and GGUI. Pass `--no-ggui` or choose a non-Vulkan compute backend to use Tkinter. In Python, pass `ggui=False` to `DisplayWindow.show()` or `plot_volume()` to use Tkinter. If you need a different compute backend, select it with `taichi_arch` when the viewer initializes Taichi, or initialize Taichi yourself before creating the scene.
-
-As of December 2026, Taichi's public GGUI Python API exposes neither mouse-wheel events nor editable text fields. The Vulkan + GGUI viewer therefore lacks wheel zoom and text entry.
 
 Set `gamma` in Python or use `--gamma` on the sparse command line to adjust material colors. For half-voxel camera steps, set `ray_tracing_step_size_factor=0.5` for dense scenes or `step_length=0.5` for sparse fixed-step marching in Python. The sparse command-line equivalent is `--step 0.5`. Sparse interface refraction also uses this step as the reference length for opacity across uniform bricks.
 
