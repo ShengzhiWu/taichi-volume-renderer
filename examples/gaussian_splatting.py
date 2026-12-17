@@ -5,7 +5,7 @@ import taichi_volume_renderer
 import taichi_volume_renderer.canvas as canvas
 from taichi_volume_renderer.io import parse_gaussian_splatting_data
 
-ti.init(arch=ti.gpu)
+ti.init(arch=ti.vulkan)
 
 file_path = "D:/Gaussian_spot_test/环阁_简化.ply"
 ply_data = PlyData.read(file_path)

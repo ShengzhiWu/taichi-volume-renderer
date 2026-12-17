@@ -47,7 +47,7 @@ def show_fountain(model):
     from ..sparse_smoke import compress_highlights
 
     logging.basicConfig(level=logging.INFO)
-    ti.init(arch=ti.gpu)
+    ti.init(arch=ti.vulkan)
     scene = SparseScene.from_vxb_scene(
         model, camera="saved", step_length=.52, light_step_length=1.4,
         directional_light=((-0.71, -0.53, 0.45), (1.33, 1.20, 1.03)),

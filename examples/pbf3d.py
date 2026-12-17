@@ -9,7 +9,7 @@ import taichi as ti
 from taichi_volume_renderer import DisplayWindow
 import imageio
 
-ti.init(arch=ti.gpu)
+ti.init(arch=ti.vulkan)
 
 screen_size = (800, 800, 400)
 screen_to_world_ratio = 10.0

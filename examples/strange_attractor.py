@@ -3,7 +3,7 @@ import numpy as np
 import taichi_volume_renderer
 
 # Initialize Taichi (using GPU acceleration)
-ti.init(arch=ti.gpu)
+ti.init(arch=ti.vulkan)
 
 # Parameters for the Lorenz system
 steps = 3000  # Total number of points to generate

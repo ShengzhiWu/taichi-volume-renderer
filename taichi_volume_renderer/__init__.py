@@ -467,7 +467,7 @@ class DisplayWindow():
         ray_tracing_stop_threshold=0.01,  # 0 ~ 1
         background=[0.2, 0.2, 0.2],
         init_taichi=True,
-        taichi_arch=ti.gpu,
+        taichi_arch=ti.vulkan,
         smoke_density_factor=1.,
         ray_tracing_step_size_factor=1.,  # The smaller the value here, the higher the ray tracing quality.
         light_ray_tracing_step_size_factor=3.,  # The smaller the value here, the higher the shadow quality.
@@ -517,7 +517,7 @@ class DisplayWindow():
 
     @classmethod
     def from_cxw(cls, path, resolution=(1280, 720), init_taichi=True,
-                 taichi_arch=ti.gpu, *, gamma=1.0, **scene_options):
+                 taichi_arch=ti.vulkan, *, gamma=1.0, **scene_options):
         """Create a CXW smoke window with an optional RGB power-law exponent."""
         from .sparse_scene import SparseScene
 
@@ -526,7 +526,7 @@ class DisplayWindow():
 
     @classmethod
     def from_file(cls, path, resolution=(1280, 720), init_taichi=True,
-                  taichi_arch=ti.gpu, **scene_options):
+                  taichi_arch=ti.vulkan, **scene_options):
         """Create a sparse smoke window for a CXW or VDB file."""
         from .sparse_scene import SparseScene
 
@@ -621,10 +621,10 @@ class DisplayWindow():
             resize=None,
             context_menu=None,
             fly=False,
-            ggui=False,
+            ggui=True,
         ):
         if ggui and ti.lang.impl.current_cfg().arch != ti.vulkan:
-            raise ValueError("GGUI textures require the Taichi Vulkan backend")
+            raise ValueError("GGUI requires the Taichi Vulkan backend. Pass ggui=False to use Tkinter.")
         self.fly = fly
         self._initial_pose = self.scene.get_camera_pose()
         self._tab_pressed = self._reset_pressed = False
@@ -733,7 +733,7 @@ def plot_volume(
     ray_tracing_stop_threshold=0.01,  # 0 ~ 1
     background=[0.2, 0.2, 0.2],
     init_taichi=True,
-    taichi_arch=ti.gpu,
+    taichi_arch=ti.vulkan,
     smoke_density_factor=1.,
     ray_tracing_step_size_factor=1.,  # The smaller the value here, the higher the ray tracing quality.
     light_ray_tracing_step_size_factor=3.,  # The smaller the value here, the higher the shadow quality.
@@ -748,7 +748,7 @@ def plot_volume(
     image_process=None,  # Users can edit the rendering result before it displayed in the window each step by assigning this callback function.
     enable_mouse_rotating=True,
     *, gamma=1.0, directional_light=None, ambient_light=(0.0, 0.0, 0.0),
-    refraction_mode="interface",
+    refraction_mode="interface", ggui=True,
 ):
     window = DisplayWindow(
         smoke_density=smoke_density,
@@ -778,5 +778,6 @@ def plot_volume(
         update_light_each_step=update_light_each_step,
         callback=callback,
         image_process=image_process,
-        enable_mouse_rotating=enable_mouse_rotating
+        enable_mouse_rotating=enable_mouse_rotating,
+        ggui=ggui,
     )

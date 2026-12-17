@@ -3,7 +3,7 @@ import taichi as ti
 from taichi_volume_renderer import plot_volume
 import taichi_volume_renderer.canvas as canvas
 
-ti.init(arch=ti.gpu)
+ti.init(arch=ti.vulkan)
 
 N = 100
 smoke, smoke_color=canvas.empty_canvas(N)

@@ -102,6 +102,7 @@ def image_process(iteration, image):
         del animation
 
 window.show(
+    ggui=False,
     callback=one_step,
     image_process=image_process,
     update_light_each_step=True,

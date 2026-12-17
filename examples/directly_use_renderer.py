@@ -4,7 +4,7 @@ import numpy as np
 import taichi as ti
 from taichi_volume_renderer import DisplayWindow, Scene
 
-ti.init(arch=ti.gpu)
+ti.init(arch=ti.vulkan)
 
 # Volume
 x, y, z = np.mgrid[-0.5:0.5:100j, -0.5:0.5:100j, -0.5:0.5:100j]

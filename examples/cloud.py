@@ -56,7 +56,7 @@ def build_cloud():
 
 
 def main():
-    ti.init(arch=ti.gpu)
+    ti.init(arch=ti.vulkan)
     scene = SparseScene.from_canvas(
         build_cloud(), step_length=.7, light_step_length=1.2,
         background=(.36, .52, .72),

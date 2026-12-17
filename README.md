@@ -374,7 +374,7 @@ Use WASD to move, Q/E to descend or ascend, Shift to move faster, and R to resto
 
 World coordinates are **Z-up**, and uniform scaling preserves the scene's proportions.
 
-The viewer defaults to a resizable 1280×720 viewport with a fixed long-edge field of view. Pass `resize=False` to `DisplayWindow.show()` to keep a fixed resolution, or `resize=True` to use resizable Taichi ndarrays with an image-processing callback. In the Tkinter viewer, callbacks receive the original Taichi field by default. To use GGUI from Python, initialize Taichi with `ti.vulkan` and pass `ggui=True` to `DisplayWindow.show()`. GGUI displays frames as GPU textures without CPU readback and supports keyboard navigation, mouse drag, and adaptive resolution.
+The viewer defaults to a resizable 1280×720 Vulkan + GGUI window with a fixed long-edge field of view. When a viewer creates its own Taichi runtime, it uses Vulkan by default. For `DisplayWindow.from_scene()`, initialize Taichi with `ti.vulkan` before building the scene. Pass `resize=False` to keep a fixed resolution. GGUI passes a Taichi ndarray to image-processing callbacks. With Tkinter, an image-processing callback receives a field by default, or an ndarray if you pass `resize=True`.
 
 Set `gamma` when creating a scene or display window in Python, or pass it to `plot_volume()`. Gamma is the exponent applied to each material RGB component. Values below the default of `1.0` brighten midtones, and values above it darken them.
 
@@ -433,7 +433,7 @@ The window backend affects input responsiveness and frame rate. We compared the 
 | GGUI | Responsive interaction and about three times Tk's frame rate in testing. |
 | Tk | Responsive interaction, with additional overhead from copying frames to the CPU. |
 
-The sparse command-line viewer defaults to Vulkan and GGUI. Pass `--no-ggui` or choose a non-Vulkan compute backend to use Tkinter. In Python, `DisplayWindow.show(ggui=False)` uses Tkinter and requires Python with Tk installed.
+The sparse command-line viewer defaults to Vulkan and GGUI. Pass `--no-ggui` or choose a non-Vulkan compute backend to use Tkinter. In Python, pass `ggui=False` to `DisplayWindow.show()` or `plot_volume()` to use Tkinter. If you need a different compute backend, select it with `taichi_arch` when the viewer initializes Taichi, or initialize Taichi yourself before creating the scene.
 
 As of December 2026, Taichi's public GGUI Python API exposes neither mouse-wheel events nor editable text fields. The Vulkan + GGUI viewer therefore lacks wheel zoom and text entry.
 
